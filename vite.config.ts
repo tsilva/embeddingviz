@@ -5,29 +5,34 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
-  const hasSentrySourceMapConfig = Boolean(
-    env.SENTRY_AUTH_TOKEN && env.SENTRY_ORG && env.SENTRY_PROJECT,
-  );
   const isHostedBuild = process.env.VERCEL === "1" && Boolean(process.env.VERCEL_DEPLOYMENT_ID);
-  const enableSentrySourceMaps = command === "build" && isHostedBuild && hasSentrySourceMapConfig;
+  const enableSentrySourceMaps = command === "build" && isHostedBuild && env.SENTRY_MAP_HANDOFF === "true";
+  const release = env.VERCEL_GIT_COMMIT_SHA;
+
+  if (enableSentrySourceMaps && (!env.VITE_SENTRY_DSN || !release)) {
+    throw new Error("Missing public Sentry DSN or release commit");
+  }
+  const sentryBuild = () =>
+    sentryVitePlugin({
+      telemetry: false,
+      release: { name: release, inject: false, create: false, finalize: false, setCommits: false },
+      sourcemaps: { disable: "disable-upload" },
+    });
 
   return {
     build: {
-      sourcemap: enableSentrySourceMaps,
+      sourcemap: enableSentrySourceMaps ? "hidden" : false,
     },
+    define: enableSentrySourceMaps
+      ? { "import.meta.env.VITE_SENTRY_RELEASE": JSON.stringify(release) }
+      : undefined,
     plugins: [
       react(),
-      enableSentrySourceMaps &&
-        sentryVitePlugin({
-          authToken: env.SENTRY_AUTH_TOKEN,
-          org: env.SENTRY_ORG,
-          project: env.SENTRY_PROJECT,
-          url: env.SENTRY_BASE_URL || "https://sentry.io",
-          sourcemaps: {
-            filesToDeleteAfterUpload: ["dist/**/*.js.map"],
-          },
-        }),
+      enableSentrySourceMaps && sentryBuild(),
     ],
+    worker: {
+      plugins: () => (enableSentrySourceMaps ? [sentryBuild()] : []),
+    },
     optimizeDeps: {
       exclude: ["@huggingface/transformers"],
     },
