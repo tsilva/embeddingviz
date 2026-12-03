@@ -18,6 +18,12 @@ After changing a production secret, use **Actions → Production delivery → Ru
 
 Native Infisical syncs are disabled after this workflow has successfully replaced them. Updating a deployment credential in GitHub does not replace application keys in Infisical.
 
-The shared `production-sentry-prebuilt.yml@main` workflow requires a successful Sentry source-map upload before staging. The build reads the public Production Config key `VITE_SENTRY_DSN` and uploads to `tsilva/embeddingviz`. Its GitHub Production environment supplies `SENTRY_AUTH_TOKEN` to the build step. The app reports errors against the exact release commit, and the uploader removes the source maps before deployment.
+The shared `production-sentry-trusted-prebuilt.yml@main` workflow builds with
+the public Production Config key `VITE_SENTRY_DSN` and records the exact
+release commit. The build seals its source maps for the separate uploader and
+removes the plaintext maps before staging on Vercel. The uploader uses the
+existing Infisical Production reader and waits for Sentry to process the maps
+for `tsilva/embeddingviz`. Production promotion requires that upload to pass.
+The Sentry CI credential is confined to the upload job.
 
 Production delivery classifies public settings through the pinned `configNames` list; all other allowlisted values remain write-only Secrets. Vercel’s Require Separate Values policy stays enabled: real Production secrets must differ from non-production values. Existing variables are updated by their exact Production IDs. A legacy Secret explicitly listed as public configuration is replaced only in Production because Vercel cannot convert it to Config in place; Preview and Development rows are preserved. Provider responses and credential values are never logged. A failed sync holds deployment; rerun delivery after fixing the named key at its source.

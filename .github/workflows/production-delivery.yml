@@ -87,7 +87,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write
     steps:
       - name: Check out the exact main commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,13 +112,12 @@ jobs:
         github.event.workflow_run.path == '.github/workflows/ci.yml' &&
         github.event.workflow_run.repository.id == github.repository_id &&
         github.event.workflow_run.head_repository.id == github.repository_id))
-    uses: tsilva/.github/.github/workflows/production-sentry-prebuilt.yml@main
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: tsilva/.github/.github/workflows/production-sentry-trusted-prebuilt.yml@main
     with:
-      project_id: prj_2Nu7WItUtZ7nUkLlQawAdsdi9zyt
-      project_name: embeddingviz
-      production_domains: '["embeddingviz.tsilva.eu"]'
-      public_environment: '["VITE_SENTRY_DSN"]'
       promote: ${{ !inputs.stage_prebuilt }}
     secrets:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
