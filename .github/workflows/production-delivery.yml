@@ -113,7 +113,7 @@ jobs:
         github.event.workflow_run.path == '.github/workflows/ci.yml' &&
         github.event.workflow_run.repository.id == github.repository_id &&
         github.event.workflow_run.head_repository.id == github.repository_id))
-    uses: tsilva/.github/.github/workflows/vercel-prebuilt.yml@0b3b1d4cb977866ed4875a998755ba9d0cc046a4
+    uses: tsilva/.github/.github/workflows/production-sentry-prebuilt.yml@main
     with:
       project_id: prj_2Nu7WItUtZ7nUkLlQawAdsdi9zyt
       project_name: embeddingviz
@@ -122,3 +122,4 @@ jobs:
       promote: ${{ !inputs.stage_prebuilt }}
     secrets:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
