@@ -1,0 +1,11 @@
+name: Run repository checks
+description: Run the repository-specific CI commands.
+runs:
+  using: composite
+  steps:
+  - name: Type-check and build
+    shell: bash -e {0}
+    run: npm run build
+  - name: Run unit tests
+    shell: bash -e {0}
+    run: npm test
