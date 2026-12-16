@@ -21,7 +21,7 @@ Deployment tokens need rotation before they expire.
 
 ## Sentry release monitoring
 
-The shared `production-sentry-trusted-prebuilt.yml@main` workflow builds with
+The shared `production-sentry-trusted-prebuilt.yml` workflow builds with
 the public Production Config key `VITE_SENTRY_DSN` and records the exact
 release commit. The build seals its source maps for the separate uploader and
 removes the plaintext maps before staging on Vercel. The uploader uses the
