@@ -1,33 +1,26 @@
 # Production delivery
 
-Successful main-push CI starts `.github/workflows/production-delivery.yml` through
-`workflow_run`. The shared `production-ci-check.yml` verifies that the latest CI
-for the exact commit succeeded. The pinned `production-vercel-project-check.yml`
-rechecks CI and verifies the Vercel team, project, and linked GitHub repository
-before staging. Forked, failed, stale, and superseded CI runs cannot deploy.
+Successful push CI on main starts `.github/workflows/production-delivery.yml`.
+The pinned `embeddingviz-delivery.yml` broker verifies the current main commit,
+exact successful CI, caller file and Vercel destination. The caller passes no
+deployment secrets. The GitHub OIDC reader has Viewer access to the isolated
+EmbeddingViz deployment project in Infisical. Rotate `VERCEL_TOKEN` there at the
+Production root before expiry. There are no application runtime secrets to sync.
+Keep Require Separate Values enabled and automatic Git deployments disabled.
 
-The project has no application runtime keys to sync. Project verification uses
-the existing `VERCEL_TOKEN` in the protected GitHub Production environment.
-It sends read-only requests to GitHub and Vercel without reading Infisical or
-changing environment variables. The Sentry uploader retains its separate
-Production credential route.
+The unprivileged GitHub Actions build receives only the public Production
+Config setting `VITE_SENTRY_DSN`. It embeds the commit, seals source maps for
+the separate uploader and removes plaintext maps. A trusted job verifies the
+static artifact and stages it without assigning domains. The uploader uses its
+own Infisical route and waits for Sentry to process the maps. Promotion requires
+that check, the same run and digest, and an unchanged Production alias. The
+broker verifies `embeddingviz.tsilva.eu` after promotion. Keep the previous
+READY deployment for rollback.
 
-GitHub Actions builds and stages a prebuilt deployment from the verified
-commit. Automatic Git deployments in Vercel are disabled. Use **Actions →
-Production delivery → Run workflow → main** to retry after fixing a failure.
-A run for a superseded commit must be replaced with a fresh run for the current
-main commit. Select **stage_prebuilt** to verify staging before promotion.
-Deployment tokens need rotation before they expire.
-
-## Sentry release monitoring
-
-The shared `production-sentry-trusted-prebuilt.yml` workflow builds with
-the public Production Config key `VITE_SENTRY_DSN` and records the exact
-release commit. The build seals its source maps for the separate uploader and
-removes the plaintext maps before staging on Vercel. The uploader uses the
-existing Infisical Production reader and waits for Sentry to process the maps
-for `tsilva/embeddingviz`. Production promotion requires that upload to pass.
-The Sentry CI credential is confined to the upload job.
+For a fresh owner dispatch use **Actions → Production delivery → Run workflow → main**.
+Select **stage_prebuilt** to verify staging and Sentry without moving the alias.
+Do not rerun an old attempt. Coordinate changes to the caller file with its
+reviewed digest and exact OIDC workflow pin in the shared delivery repository.
 
 ## Documentation-only changes
 
@@ -36,4 +29,4 @@ with the previous successful automatic run. Changes confined to Markdown under
 `docs/` and the root documentation files listed in the workflow skip deployment.
 The check considers both names of a renamed file. Mixed changes, missing history,
 divergent commits and comparisons of 300 or more files follow normal delivery.
-Manual and secret-change dispatches still require successful CI and bypass this filter.
+Manual dispatches still require successful CI and bypass this filter.

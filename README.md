@@ -35,7 +35,7 @@ npm run build    # type-check, bundle, and prerender the homepage
 npm run preview  # preview the production build locally
 ```
 
-Hosted Vercel builds upload Sentry source maps when configured. Local and GitHub Actions builds skip uploads. Runtime error reporting uses the configured DSN.
+Production delivery verifies the Sentry source-map upload before promotion. Local builds and ordinary CI skip uploads. Runtime error reporting uses the configured DSN.
 
 ## Notes
 
