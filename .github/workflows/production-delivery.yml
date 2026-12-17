@@ -110,4 +110,4 @@ jobs:
       contents: read
       actions: read
       id-token: write
-    uses: tsilva/.github/.github/workflows/embeddingviz-delivery.yml@2c2008574f2a665a49543fd913409bda8fa8b690
+    uses: tsilva/.github/.github/workflows/embeddingviz-delivery.yml@f1a2e8e5d918e70c842513625607604e3938c2f5
