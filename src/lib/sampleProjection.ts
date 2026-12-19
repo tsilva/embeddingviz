@@ -1,7 +1,6 @@
 import { MODEL_PRESETS } from "../data";
 import { SAMPLE_SNIPPETS } from "../samples";
 import preview from "../samples.preview.json";
-import vectorsUrl from "../samples.f32?url";
 import type { EmbeddingInputPlan, EmbeddingPoint, TextSnippet, RunRecord, ReductionMethod } from "../types";
 
 // All three layouts share the same sample order, token counts and neighbors.
@@ -116,6 +115,8 @@ export function precomputedSamples(snippets: TextSnippet[], spaceId: string) {
 
   async function loadVectors() {
     try {
+      // Ship the matrix in a lazy JS chunk since production does not serve .f32 assets.
+      const { default: vectorsUrl } = await import("../samples.f32?url&inline");
       const response = await fetch(vectorsUrl);
       if (!response.ok) return null;
       const matrix = new Float32Array(await response.arrayBuffer());

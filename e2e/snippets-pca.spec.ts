@@ -16,7 +16,7 @@ test("opens with interactive samples without downloading vectors or a model", as
   const downloads: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (url.hostname.endsWith("huggingface.co") || (url.pathname.endsWith(".f32") && !url.searchParams.has("url"))) {
+    if (url.hostname.endsWith("huggingface.co") || url.pathname.endsWith(".f32") || /\/samples-[\w-]+\.js$/.test(url.pathname)) {
       downloads.push(request.url());
     }
   });

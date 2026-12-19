@@ -56,7 +56,7 @@ Use **Inputs** to expand the list on small screens. The sidebar pages through 24
 Run `npm run precompute` after changing the sample text or ordering, the default model, preprocessing, projection algorithms or neighbor ranking. The script downloads the public default model (`Xenova/paraphrase-MiniLM-L3-v2`, q8) into a temporary directory, runs the same embedding and projection code as the app and removes its temporary cache. Keep both generated files together and run `npm test` to check them.
 
 - `src/samples.preview.json` contains PCA, UMAP and t-SNE coordinates, token counts, neighbor indices and cosine scores. It ships in the initial bundle.
-- `src/samples.f32` stores the 384-dimensional vectors as row-major float32 values in sample order. A manual sample-only run with the default model fetches this file and projects the selected rows. If the file is unavailable, the normal inference path takes over. Other models, personal text and compatible files use browser inference.
+- `src/samples.f32` stores the 384-dimensional vectors as row-major float32 values in sample order. Vite packages the matrix in a separate JavaScript module that loads only for a manual sample-only run with the default model. If the module is unavailable, the normal inference path takes over. Other models, personal text and compatible files use browser inference.
 
 ## Architecture
 

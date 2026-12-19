@@ -42,14 +42,15 @@ describe("precomputed samples", () => {
   });
 
   it("returns the same nearest points and scores as full-vector comparisons", async () => {
-    const fetch = vi.fn(async () => new Response(matrix));
-    vi.stubGlobal("fetch", fetch);
+    const fetchVectors = vi.fn(globalThis.fetch);
+    vi.stubGlobal("fetch", fetchVectors);
     const cached = precomputedSamples(SAMPLE_SNIPPETS, preview.spaceId)!;
     expect(cached.complete).toBe(true);
     const point = sampleRun.points[4];
     const neighbors = nearestNeighborsForPoint(point, [sampleRun], 10);
-    expect(fetch).not.toHaveBeenCalled();
+    expect(fetchVectors).not.toHaveBeenCalled();
     const vectors = (await cached.loadVectors())!;
+    expect(sha256(Buffer.from(vectors[0].buffer))).toBe(preview.vectorHash);
     const points = sampleRun.points.map((item, i) => ({ ...item, preview: undefined, vector: vectors[i] }));
     const actual = nearestNeighborsForPoint(points[4], [{ ...sampleRun, points }], 10);
     expect(neighbors.map((n) => n.point.id)).toEqual(actual.map((n) => n.point.id));
