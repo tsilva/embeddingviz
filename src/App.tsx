@@ -489,7 +489,7 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
       ) : null}
       <aside className="leftPanel" aria-label="Workspace sidebar">
         <header className="brand">
-          <img src="/brand/web-seo/android-chrome-192.png" width="38" height="38" alt="" />
+          <img src={(typeof document !== "undefined" && document.querySelector<HTMLMetaElement>('meta[name="embeddingviz-icon"]')?.content) || "/brand/web-seo/android-chrome-192.png"} width="38" height="38" alt="" />
           EmbeddingViz
           <a
             className="githubLink"

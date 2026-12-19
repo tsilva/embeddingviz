@@ -1,5 +1,24 @@
 {
   "git": {
     "deploymentEnabled": false
-  }
+  },
+  "headers": [
+    {
+      "source": "/",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        },
+        {
+          "key": "Cloudflare-CDN-Cache-Control",
+          "value": "public, max-age=86400"
+        },
+        {
+          "key": "Link",
+          "value": "<https://assets-embeddingviz.tsilva.eu>; rel=preconnect; crossorigin"
+        }
+      ]
+    }
+  ]
 }

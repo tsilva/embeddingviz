@@ -26,12 +26,12 @@ describe("projection resource limits", () => {
       postMessage() { this.onerror?.({ message: "Out of memory" }); }
       terminate() {}
     }
-    vi.doMock("./reductions.worker?worker", () => ({ default: BrokenWorker }));
+    vi.doMock("./reductions.worker?worker&url", () => ({ default: "/broken.js" }));
     vi.stubGlobal("Worker", BrokenWorker);
     try {
       await expect(projectReduction([[1, 0], [0, 1]], "PCA", onStatus)).rejects.toThrow("Out of memory");
       expect(onStatus).not.toHaveBeenCalled();
-    } finally { vi.unstubAllGlobals(); vi.doUnmock("./reductions.worker?worker"); }
+    } finally { vi.unstubAllGlobals(); vi.doUnmock("./reductions.worker?worker&url"); }
   });
 
   it("cancels a running projection by terminating its worker", async () => {
@@ -42,7 +42,7 @@ describe("projection resource limits", () => {
       postMessage() { start(); }
       terminate = terminate;
     }
-    vi.doMock("./reductions.worker?worker", () => ({ default: PendingWorker }));
+    vi.doMock("./reductions.worker?worker&url", () => ({ default: "/pending.js" }));
     vi.stubGlobal("Worker", PendingWorker);
     try {
       const controller = new AbortController();
@@ -52,6 +52,6 @@ describe("projection resource limits", () => {
       controller.abort();
       await assertion;
       expect(terminate).toHaveBeenCalledOnce();
-    } finally { vi.unstubAllGlobals(); vi.doUnmock("./reductions.worker?worker"); }
+    } finally { vi.unstubAllGlobals(); vi.doUnmock("./reductions.worker?worker&url"); }
   });
 });

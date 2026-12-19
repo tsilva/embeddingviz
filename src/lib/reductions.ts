@@ -1,3 +1,4 @@
+import { moduleWorker } from "./moduleWorker";
 import type { PipelineStatus, ReductionMethod } from "../types";
 import { validateReductionSize } from "./reductionLimits";
 import { projectReductionCore } from "./reductionCore";
@@ -84,8 +85,8 @@ async function projectReductionInWorker(vectors: VectorRow[], method: ReductionM
 }
 
 async function createReductionWorker() {
-  const { default: ReductionWorker } = await import("./reductions.worker?worker");
-  return new ReductionWorker();
+  const { default: url } = await import("./reductions.worker?worker&url");
+  return moduleWorker(url);
 }
 
 function packVectors(vectors: VectorRow[]) {

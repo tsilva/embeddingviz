@@ -20,6 +20,7 @@ export default defineConfig(({ command, mode }) => {
     });
 
   return {
+    base: command === "build" ? "./" : "/",
     build: {
       sourcemap: enableSentrySourceMaps ? "hidden" : false,
     },
@@ -31,6 +32,7 @@ export default defineConfig(({ command, mode }) => {
       enableSentrySourceMaps && sentryBuild(),
     ],
     worker: {
+      format: "es",
       plugins: () => (enableSentrySourceMaps ? [sentryBuild()] : []),
     },
     optimizeDeps: {

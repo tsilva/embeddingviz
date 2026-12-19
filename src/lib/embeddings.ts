@@ -1,3 +1,4 @@
+import { moduleWorker } from "./moduleWorker";
 import { filePlanItemId } from "../data";
 import type { ProgressInfo } from "@huggingface/transformers";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.mjs?url";
@@ -495,8 +496,8 @@ async function extractVectorsInWorker(
 }
 
 async function createEmbeddingWorker() {
-  const { default: EmbeddingWorker } = await import("./embeddings.worker?worker");
-  return new EmbeddingWorker();
+  const { default: url } = await import("./embeddings.worker?worker&url");
+  return moduleWorker(url);
 }
 
 function unpackVectors(data: Float32Array, rows: number, dimensions: number) {

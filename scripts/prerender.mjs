@@ -15,7 +15,12 @@ const renderer = await createServer({
 try {
   const { default: App } = await renderer.ssrLoadModule("/src/App.tsx");
   const output = new URL("../dist/index.html", import.meta.url);
-  const html = await readFile(output, "utf8");
+  let html = await readFile(output, "utf8");
+  const release = process.env.VERCEL_DEPLOYMENT_ID;
+  if (process.env.VERCEL_ENV === "production") {
+    if (!/^gha-[1-9]\d*-[1-9]\d*$/.test(release ?? "")) throw new Error("Missing release identity");
+    html = html.replace('<html lang="en">', `<html lang="en" data-dpl-id="${release}">`);
+  }
   const placeholder = '<div id="root"></div>';
   if (!html.includes(placeholder)) throw new Error("Missing EmbeddingViz prerender root");
 
