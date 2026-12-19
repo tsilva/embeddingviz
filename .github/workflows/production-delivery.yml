@@ -1,12 +1,18 @@
 name: Production delivery
 
 on:
+  schedule:
+    - cron: '24 6 * * *'
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
+      cache_audit:
+        description: Check live pages and assets without writing or promoting
+        type: boolean
+        default: false
       stage_prebuilt:
         description: Stage and verify a GitHub-built artifact without changing production domains
         type: boolean
@@ -16,14 +22,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-secret-delivery
+  group: ${{ (github.event_name == 'schedule' || inputs.cache_audit) && 'cache-audit' || 'production-secret-delivery' }}
   cancel-in-progress: false
 
 jobs:
   changes:
     name: Check for documentation-only changes
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && !inputs.cache_audit) ||
       (github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_branch == 'main' &&
@@ -104,6 +110,21 @@ jobs:
     with:
       verify-caller-boundaries: false
 
+  cache:
+    needs: checks
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.cache_audit && github.actor_id == '26742' && github.triggering_actor == 'tsilva') ||
+       (needs.checks.result == 'success' && !inputs.stage_prebuilt))
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: tsilva/.github/.github/workflows/cache-contract.yml@51b89bf6b3ae310773b7c017c2870aefb75db331
+    with:
+      audit: ${{ github.event_name == 'schedule' || inputs.cache_audit == true }}
+
   publish:
     needs: checks
     permissions:
@@ -111,3 +132,11 @@ jobs:
       actions: read
       id-token: write
     uses: tsilva/.github/.github/workflows/embeddingviz-delivery.yml@51b89bf6b3ae310773b7c017c2870aefb75db331
+
+  invalidate:
+    needs: publish
+    if: ${{ !inputs.stage_prebuilt }}
+    permissions:
+      actions: read
+      id-token: write
+    uses: tsilva/.github/.github/workflows/refresh-public-pages.yml@51b89bf6b3ae310773b7c017c2870aefb75db331

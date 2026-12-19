@@ -30,3 +30,33 @@ with the previous successful automatic run. Changes confined to Markdown under
 The check considers both names of a renamed file. Mixed changes, missing history,
 divergent commits and comparisons of 300 or more files follow normal delivery.
 Manual dispatches still require successful CI and bypass this filter.
+
+## Cloudflare delivery
+
+The release broker packages the Vite module graph after sealing source maps.
+JavaScript, CSS, worker modules, the ONNX WebAssembly runtime and selected
+public images are served by `assets-embeddingviz.tsilva.eu`. A digest of the
+graph versions relative imports together. The HTML references a SHA-256
+manifest and preconnects to the asset hostname. Only the hashed ONNX runtime
+has a 32 MiB limit. Other assets retain the 16 MiB limit. The site processes
+user inputs in the browser. Never include user files or source maps in R2.
+
+Keep the application hostname proxied. Allow anonymous GET and HEAD requests
+from the application origin on the asset bucket. The authenticated publisher
+has a create-only upload path and verifies stored checksums. Cache immutable
+assets for a year. Browsers revalidate the homepage and Cloudflare caches
+anonymous HTML for up to 24 hours. Bypass cookies, authorization, query strings,
+ranges and private requests. Keep existing analytics exclusions.
+
+Pin the cache, delivery and invalidation workflows to the same reviewed
+revision. Verify both the pre-promotion warm page and published asset receipts.
+After the alias moves, invalidate only `embeddingviz.tsilva.eu`. Check the
+new release marker, manifest, loaded application bundles, warm HIT and
+bypasses. A failed check after promotion can mean the new version is live.
+Inspect the alias before taking recovery action. The scheduled job and the
+manual `cache_audit` input run read-only checks without publishing.
+
+For an authorized rollback, restore the retained READY deployment with its
+original manifest, purge only the site hostname and verify the restored release
+and assets before declaring recovery. Keep old R2 graphs for rollback and open
+tabs. Do not purge the asset hostname or the entire zone.
