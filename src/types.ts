@@ -7,14 +7,14 @@ export interface TextSnippet {
   text: string;
 }
 
-export interface EmbeddingPoint {
+interface PointMetadata {
+  inputId?: string;
   id: string;
   label: string;
   parentLabel?: string;
   snippet: string;
   source: string;
   output: string;
-  vector: ArrayLike<number>;
   x: number;
   y: number;
   z: number;
@@ -28,9 +28,15 @@ export interface EmbeddingPoint {
   tokenEnd?: number;
 }
 
+export type EmbeddingPoint = PointMetadata & (
+  | { vector: ArrayLike<number>; preview?: never }
+  | { vector: null; preview: { dimensions: number; neighbors: { index: number; similarity: number }[] } }
+);
+
 export interface RunRecord {
   id: string;
   name: string;
+  inputLabel?: string;
   model: string;
   spaceId: string;
   output: string;
@@ -63,6 +69,7 @@ export interface PipelineStatus {
 }
 
 export interface PlannedEmbeddingSample {
+  inputId?: string;
   id: string;
   text: string;
   label: string;

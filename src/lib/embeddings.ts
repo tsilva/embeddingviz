@@ -1,3 +1,4 @@
+import { filePlanItemId } from "../data";
 import type { ProgressInfo } from "@huggingface/transformers";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.mjs?url";
 import { validateReductionSize } from "./reductionLimits";
@@ -52,6 +53,7 @@ const MAX_TOKEN_POINTS = 50000;
 const CHUNK_OVERLAP_TOKENS = 24;
 
 export interface ResolvedSample {
+  inputId?: string;
   text: string;
   label: string;
   parentLabel?: string;
@@ -91,7 +93,7 @@ async function loadTransformers() {
     transformersPromise = import("@huggingface/transformers").then((transformers) => {
       transformers.env.allowRemoteModels = true;
       transformers.env.allowLocalModels = false;
-      transformers.env.useBrowserCache = true;
+      transformers.env.useBrowserCache = typeof caches !== "undefined";
       return transformers;
     });
   }
@@ -124,6 +126,7 @@ export async function createEmbeddingRun({
   snippets,
   files,
   inputPlan,
+  loadVectors,
   onStatus,
   signal,
 }: {
@@ -134,6 +137,7 @@ export async function createEmbeddingRun({
   snippets: TextSnippet[];
   files: File[];
   inputPlan?: EmbeddingInputPlan | null;
+  loadVectors?: () => Promise<Float32Array[] | null>;
   onStatus: (status: PipelineStatus) => void;
   signal?: AbortSignal;
 }) {
@@ -151,14 +155,15 @@ export async function createEmbeddingRun({
   }
   validateReductionSize(samples.length, reduction);
 
-  onStatus({ phase: "embedding", message: "Extracting embeddings", progress: 0.55 });
-  const vectors = await extractVectors(model, samples, inputType, outputMode, onStatus);
+  onStatus({ phase: "embedding", message: loadVectors ? "Loading sample embeddings" : "Extracting embeddings", progress: 0.55 });
+  const vectors = (await loadVectors?.()) ?? (await extractVectors(model, samples, inputType, outputMode, onStatus));
 
   const { projectReduction } = await import("./reductions");
   const projection = await projectReduction(vectors, reduction, onStatus, signal);
 
   const points: EmbeddingPoint[] = samples.map((sample, index) => ({
     id: `${Date.now()}-${index}`,
+    inputId: sample.inputId,
     label: sample.label,
     parentLabel: sample.parentLabel,
     snippet: sample.text,
@@ -180,7 +185,7 @@ export async function createEmbeddingRun({
 
   onStatus({
     phase: "ready",
-    message: `Model loaded · ${points.length} embeddings · ${points.length < 4 ? "PCA" : reduction} projected${points.length < 4 && reduction !== "PCA" ? ` (${reduction} needs at least four points)` : ""}`,
+    message: `${points.length} embeddings · ${points.length < 4 ? "PCA" : reduction} projected${points.length < 4 && reduction !== "PCA" ? ` (${reduction} needs at least four points)` : ""}`,
     progress: 1,
   });
 
@@ -368,6 +373,7 @@ export async function buildEmbeddingInputPlan({
       const chunkText = tokenizer.decode(chunk.ids, { skip_special_tokens: true }).trim() || normalized;
       samples.push({
         id: `${input.id}-${index}`,
+        inputId: input.id,
         text: chunkText,
         label: input.label,
         parentLabel: input.label,
@@ -415,6 +421,7 @@ function resolvePlannedSamples(inputPlan?: EmbeddingInputPlan | null): ResolvedS
 function plannedSampleToResolved(sample: PlannedEmbeddingSample): ResolvedSample {
   return {
     text: sample.text,
+    inputId: sample.inputId,
     label: sample.label,
     parentLabel: sample.parentLabel,
     source: sample.source,
@@ -510,6 +517,35 @@ export async function extractVectorsCore(
     return tokenizerFeatureVectors(samples);
   }
 
+  // Bound activation memory when a large sample set or a long file is embedded.
+  // Vocabulary mode above computes features directly, without running a model.
+  const batchSize = model.task === "text-generation" ? 4 : 32;
+  const vectors: number[][] = [];
+  for (let start = 0; start < samples.length; start += batchSize) {
+    const batch = samples.slice(start, start + batchSize);
+    const rows = await extractBatch(model, batch, outputMode, (status) => {
+      // Reusing a cached model should not reset progress at each batch.
+      if (start === 0 || status.phase === "error") onStatus(status);
+    });
+    if (rows.length !== batch.length) throw new Error("Missing embeddings for one or more inputs.");
+    vectors.push(...rows);
+    if (samples.length > batchSize) {
+      onStatus({
+        phase: "embedding",
+        message: `Embedded ${vectors.length} of ${samples.length} inputs`,
+        progress: 0.55 + (0.25 * vectors.length) / samples.length,
+      });
+    }
+  }
+  return vectors;
+}
+
+async function extractBatch(
+  model: ModelPreset,
+  samples: ResolvedSample[],
+  outputMode: OutputMode,
+  onStatus: (status: PipelineStatus) => void,
+) {
   if (model.task === "text-generation") {
     const lm = await getCausalLm(model.id, onStatus);
     onStatus({ phase: "embedding", message: "Pooling language-model layer states", progress: 0.62 });
@@ -656,6 +692,7 @@ async function resolveSamples(
   if (inputType === "files") {
     if (model.task === "image-feature-extraction") {
       return files.map((file) => ({
+        inputId: filePlanItemId(file),
         text: imageDescription(file),
         label: file.name,
         source: file.name,
@@ -672,6 +709,7 @@ async function resolveSamples(
     ...snippets
       .filter((snippet) => snippet.text.trim().length > 0)
       .map((snippet) => ({
+        inputId: snippet.id,
         text: snippet.text.trim(),
         label: snippet.text.trim(),
         source: "Typed text",
@@ -699,6 +737,7 @@ async function resolveClipSamples(
       if (classifyFile(file) === "image" && model.supportsImages) {
         return [
           {
+            inputId: filePlanItemId(file),
             text: imageDescription(file),
             label: file.name,
             source: file.name,
@@ -708,7 +747,7 @@ async function resolveClipSamples(
         ];
       }
 
-      return plannedSamplesForInput(inputPlan, `${file.name}-${file.size}-${file.lastModified}`);
+      return plannedSamplesForInput(inputPlan, filePlanItemId(file));
     }),
   ];
 }
@@ -733,7 +772,7 @@ function snippetInputs(snippets: TextSnippet[]) {
 async function fileInputs(files: File[]) {
   return Promise.all(
     files.filter(isTextLikeFile).map(async (file) => ({
-      id: `${file.name}-${file.size}-${file.lastModified}`,
+      id: filePlanItemId(file),
       text: await extractFileText(file),
       label: file.name,
       source: file.name,
@@ -747,6 +786,7 @@ async function fileSamples(files: File[], model: ModelPreset): Promise<ResolvedS
       const kind = classifyFile(file);
       if (kind === "image" && model.supportsImages) {
         return {
+          inputId: filePlanItemId(file),
           text: imageDescription(file),
           label: file.name,
           source: file.name,
@@ -759,6 +799,7 @@ async function fileSamples(files: File[], model: ModelPreset): Promise<ResolvedS
         const text = trimText(await extractFileText(file), 260);
         if (!text) return null;
         return {
+          inputId: filePlanItemId(file),
           text,
           label: file.name,
           source: file.name,

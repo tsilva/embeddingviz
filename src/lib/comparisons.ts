@@ -22,9 +22,14 @@ export function cosineSimilarity(a: ArrayLike<number>, b: ArrayLike<number>) {
 export function nearestNeighborsForPoint(selected: EmbeddingPoint, runs: RunRecord[], limit: number) {
   const origin = runs.find((run) => run.points.some((point) => point.id === selected.id));
   if (!origin) return [];
+  if (selected.preview) {
+    return selected.preview.neighbors.slice(0, limit).map(({ index, similarity }) => ({
+      run: origin, point: origin.points[index], similarity, distance: 1 - similarity,
+    }));
+  }
   return runs.filter((run) => run.spaceId === origin.spaceId)
     .flatMap((run) => run.points.filter((point) => point.id !== selected.id).map((point) => {
-      const similarity = cosineSimilarity(selected.vector, point.vector);
+      const similarity = point.vector ? cosineSimilarity(selected.vector, point.vector) : Number.NEGATIVE_INFINITY;
       return { run, point, similarity, distance: 1 - similarity };
     }))
     .filter(({ similarity }) => Number.isFinite(similarity))

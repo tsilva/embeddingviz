@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MODEL_PRESETS } from "../data";
 import type { ModelPreset, PlannedEmbeddingSample } from "../types";
-import { __testing, buildEmbeddingInputPlan, createEmbeddingRun } from "./embeddings";
+import { __testing, buildEmbeddingInputPlan, createEmbeddingRun, extractVectorsCore } from "./embeddings";
 import { projectReduction } from "./reductions";
 import { pipeline } from "@huggingface/transformers";
 
@@ -115,6 +115,17 @@ describe("embedding internals", () => {
     expect(pipeline).toHaveBeenLastCalledWith("feature-extraction", model.id, expect.objectContaining({ dtype: "q4", use_external_data_format: true }));
   });
 
+  it("batches larger inputs in order and includes the final partial batch", async () => {
+    const samples = Array.from({ length: 67 }, (_, i) => ({ text: String(i), label: String(i), source: "text" }));
+    const extract = vi.fn(async (texts: string[]) => ({ tolist: () => texts.map((text) => [Number(text), 1]) }));
+    vi.mocked(pipeline).mockResolvedValueOnce(extract as never);
+    const status = vi.fn();
+    const vectors = await extractVectorsCore({ ...textModel, id: "test/batches" }, samples, "text", "final", status);
+    expect(extract.mock.calls.map(([texts]) => texts.length)).toEqual([32, 32, 3]);
+    expect(vectors.map((row) => row[0])).toEqual(samples.map(({ text }) => Number(text)));
+    expect(status).toHaveBeenLastCalledWith(expect.objectContaining({ message: "Embedded 67 of 67 inputs" }));
+  });
+
   it("chunks token ids with bounded overlap and complete coverage", () => {
     const tokenIds = Array.from({ length: 80 }, (_, index) => index + 1);
     const chunks = __testing.chunkTokenIds(tokenIds, 32);
@@ -223,6 +234,7 @@ describe("embedding internals", () => {
   it("creates a projected run from planned text samples", async () => {
     const samples: PlannedEmbeddingSample[] = ["alpha", "beta", "gamma"].map((label, index) => ({
       id: `sample-${index}`,
+      inputId: `input-${index}`,
       text: `${label} text`,
       label,
       parentLabel: label,
@@ -268,6 +280,7 @@ describe("embedding internals", () => {
       undefined,
     );
     expect(result.explained).toEqual([0.7, 0.2, 0.1]);
+    expect(result.points.map((point) => point.inputId)).toEqual(["input-0", "input-1", "input-2"]);
     expect(result.points.map((point) => [point.label, point.x, point.y])).toEqual([
       ["alpha", -5, 0],
       ["beta", 0, 5],

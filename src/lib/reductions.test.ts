@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { MAX_TSNE_POINTS } from "./reductionLimits";
 import { projectReduction } from "./reductions";
-import { projectReductionCore } from "./reductionCore";
+import { fitUmap, projectReductionCore } from "./reductionCore";
+
+it("fits translated UMAP clouds without changing relative distances", () => {
+  expect(fitUmap([[42, 30, -10], [46, 32, -10], [44, 31, -10]])).toEqual([
+    [-5, -2.5, 0], [5, 2.5, 0], [0, 0, 0],
+  ]);
+  expect(fitUmap([[9, 9, 9]])).toEqual([[0, 0, 0]]);
+});
 
 describe("projection resource limits", () => {
   it("rejects vocabulary-sized t-SNE before launching a worker or reporting progress", async () => {

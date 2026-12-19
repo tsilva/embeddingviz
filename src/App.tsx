@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Ellipsis,
+  Paperclip,
+  Plus,
+  Search,
   FileText,
   Image as ImageIcon,
   Loader2,
@@ -8,7 +15,9 @@ import {
   Type,
   X,
 } from "lucide-react";
-import { MODEL_PRESETS, SAMPLE_SNIPPETS } from "./data";
+import { SAMPLE_SNIPPETS } from "./samples";
+import { MODEL_PRESETS, filePlanItemId } from "./data";
+import { sampleLabel } from "./components/sampleLabels";
 import { ScatterPlot } from "./components/ScatterPlot";
 import { embeddingSpaceId, nearestNeighborsForPoint } from "./lib/comparisons";
 import type {
@@ -23,9 +32,11 @@ import type {
   TextSnippet,
 } from "./types";
 
-const initialRuns: RunRecord[] = [];
+import { hasSampleLayouts, sampleLayout, sampleRun, precomputedSamples } from "./lib/sampleProjection";
+
+const previewRuns = [sampleRun];
 const NEAREST_NEIGHBOR_LIMIT = 10;
-const DEFAULT_SAMPLE_SNIPPET_COUNT = 12;
+const SAMPLE_PAGE_SIZE = 24;
 type DragOverlayState = "hidden" | "supported" | "unsupported";
 
 type EmbeddingServices = Pick<typeof import("./lib/embeddings"), "buildEmbeddingInputPlan" | "createEmbeddingRun" | "runColor">;
@@ -39,24 +50,51 @@ declare global {
 function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServices> } = {}) {
   const [modelId, setModelId] = useState(MODEL_PRESETS[0].id);
   const [outputMode, setOutputMode] = useState<OutputMode>("final");
-  const [reduction, setReduction] = useState<ReductionMethod>("PCA");
-  const [snippets, setSnippets] = useState<TextSnippet[]>(SAMPLE_SNIPPETS.slice(0, DEFAULT_SAMPLE_SNIPPET_COUNT));
+  const [nextReduction, setNextReduction] = useState<ReductionMethod>("PCA");
+  const [snippets, setSnippets] = useState<TextSnippet[]>(SAMPLE_SNIPPETS);
+  const [samplePage, setSamplePage] = useState(0);
+  const samples = useMemo(() => snippets.filter((item) => sampleLabel(item.id)), [snippets]);
+  const lastPage = Math.max(0, Math.ceil(samples.length / SAMPLE_PAGE_SIZE) - 1);
+  const page = Math.min(samplePage, lastPage);
+  const start = page * SAMPLE_PAGE_SIZE;
+  const visibleSnippets = useMemo(
+    () => [...snippets.filter((item) => !sampleLabel(item.id)), ...samples.slice(start, start + SAMPLE_PAGE_SIZE)],
+    [snippets, samples, start],
+  );
+  const sidebarRef = useRef<HTMLDivElement>(null);
+  const selectedRowRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [addingInput, setAddingInput] = useState(false);
+  const [mobileInputsOpen, setMobileInputsOpen] = useState(false);
+  const [showPlan, setShowPlan] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const [composerText, setComposerText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [fileMessage, setFileMessage] = useState("");
   const [dragOverlayState, setDragOverlayState] = useState<DragOverlayState>("hidden");
   const [imagePreviewUrls, setImagePreviewUrls] = useState<Record<string, string>>({});
-  const [inputPlan, setInputPlan] = useState<EmbeddingInputPlan | null>(null);
+  const [preparedPlan, setInputPlan] = useState<EmbeddingInputPlan | null>(null);
   const [inputPlanStatus, setInputPlanStatus] = useState<PipelineStatus>({
     phase: "idle",
     message: "Counting tokens",
     progress: 0,
   });
-  const [runs, setRuns] = useState<RunRecord[]>(initialRuns);
+  const runSequence = useRef(0);
+  const historyRef = useRef<HTMLElement>(null);
+  const [savedRuns, setRuns] = useState<RunRecord[]>([]);
+  const baseRuns = savedRuns.length || !samples.length ? savedRuns : previewRuns;
+  // Switching layouts changes only the view, never the saved run or its vectors.
+  const [sampleMethod, setSampleMethod] = useState<ReductionMethod | null>(null);
+  const runs = useMemo(
+    () => (sampleMethod ? baseRuns.map((run) => (run.visible ? sampleLayout(run, sampleMethod) : run)) : baseRuns),
+    [baseRuns, sampleMethod],
+  );
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const [showNeighborhood, setShowNeighborhood] = useState(false);
   const [query, setQuery] = useState("");
   const [is3d, setIs3d] = useState(false);
+  const [autoRotate, setAutoRotate] = useState(true);
   const [status, setStatus] = useState<PipelineStatus>({
     phase: "idle",
     message: "Ready",
@@ -66,19 +104,32 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
   const model = useMemo(() => MODEL_PRESETS.find((preset) => preset.id === modelId) ?? MODEL_PRESETS[0], [modelId]);
   const activeOutputMode = model.outputModes.includes(outputMode) ? outputMode : model.recommendedOutput;
   const draftSnippetText = composerText.trim();
-  const visibleRuns = useMemo(() => runs.filter((run) => run.visible), [runs]);
+  const selectedRun = runs.find((run) => run.visible);
   const selectedPoint = useMemo(
-    () => {
-      const visiblePoints = visibleRuns.flatMap((run) => run.points);
-      if (visiblePoints.length === 0) return null;
-      return visiblePoints.find((point) => point.id === selectedPointId) ?? visiblePoints[0];
-    },
-    [selectedPointId, visibleRuns],
+    () => selectedRun?.points.find((point) => point.id === (selectedPointId ?? "s5")) ?? selectedRun?.points[0],
+    [selectedPointId, selectedRun],
   );
-  const selectedRun = useMemo(
-    () => (selectedPoint ? visibleRuns.find((run) => run.points.some((point) => point.id === selectedPoint.id)) ?? null : null),
-    [selectedPoint, visibleRuns],
-  );
+  const inputPoints = useMemo(() => {
+    const first = new Map<string, EmbeddingPoint>();
+    for (const point of selectedRun?.points ?? []) {
+      if (point.inputId && !first.has(point.inputId)) first.set(point.inputId, point);
+    }
+    return first;
+  }, [selectedRun]);
+  const selectedSample = sampleLabel(selectedPoint?.inputId);
+
+  // Scroll only the sidebar, so a point selection never moves the mobile plot.
+  useEffect(() => {
+    const sidebar = sidebarRef.current;
+    const row = selectedRowRef.current;
+    if (!sidebar || !row) return;
+    const bounds = sidebar.getBoundingClientRect();
+    const target = row.getBoundingClientRect();
+    const top = bounds.top + (sidebar.querySelector(".inputWidgetHeader")?.clientHeight ?? 0);
+    if (target.top < top) sidebar.scrollTop += target.top - top;
+    if (target.bottom > bounds.bottom) sidebar.scrollTop += target.bottom - bounds.bottom;
+  }, [selectedPoint?.id]);
+
   const nearestNeighbors = useMemo(
     () => (selectedPoint ? nearestNeighborsForPoint(selectedPoint, runs, NEAREST_NEIGHBOR_LIMIT) : []),
     [runs, selectedPoint],
@@ -93,6 +144,7 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
   const activeFiles = useMemo(() => files.filter((file) => isFileCompatibleWithModel(file, model)), [files, model]);
   const isWorking = status.phase === "loading" || status.phase === "embedding" || status.phase === "projecting";
   const isPlanning = inputPlanStatus.phase === "loading";
+  const showComposer = addingInput || composerText.length > 0 || !samples.length || model !== MODEL_PRESETS[0];
   const draftInputCount = !isImageModel && draftSnippetText ? 1 : 0;
   const candidateInputCount =
     effectiveInputType === "tokens"
@@ -100,7 +152,15 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
       : isImageModel
         ? activeFiles.length
         : snippets.filter((snippet) => snippet.text.trim()).length + activeFiles.length + draftInputCount;
+  const showInputCount = candidateInputCount !== selectedRun?.count || model.label !== selectedRun?.model || showPlan;
   const canRun = !isWorking && !isPlanning && candidateInputCount >= 2 && (!isImageModel || effectiveInputType === "files");
+  const cachedSamples = useMemo(
+    () => (activeFiles.length || draftSnippetText ? null : precomputedSamples(snippets, embeddingSpaceId(model, activeOutputMode))),
+    [activeFiles, draftSnippetText, snippets, model, activeOutputMode],
+  );
+  const instantProjection = cachedSamples?.complete === true && hasSampleLayouts(selectedRun);
+  const reduction = instantProjection ? selectedRun.reduction : nextReduction;
+  const inputPlan = draftSnippetText ? null : (preparedPlan ?? cachedSamples?.plan ?? null);
   const inputPlanItemsById = useMemo(() => new Map(inputPlan?.items.map((item) => [item.id, item]) ?? []), [inputPlan]);
   const canAcceptDroppedFiles = activeOutputMode !== "tokens";
   const isDragOverlayVisible = dragOverlayState !== "hidden";
@@ -129,9 +189,7 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
 
   useEffect(() => {
     const nextPreviewUrls = Object.fromEntries(
-      files
-        .filter((file) => classifyFile(file) === "image")
-        .map((file) => [filePlanItemId(file), URL.createObjectURL(file)]),
+      files.filter((file) => classifyFile(file) === "image").map((file) => [filePlanItemId(file), URL.createObjectURL(file)]),
     );
 
     setImagePreviewUrls(nextPreviewUrls);
@@ -139,6 +197,11 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
       Object.values(nextPreviewUrls).forEach((url) => URL.revokeObjectURL(url));
     };
   }, [files]);
+
+  function chooseReduction(method: ReductionMethod) {
+    setNextReduction(method);
+    if (instantProjection) setSampleMethod(method);
+  }
 
   async function handleRun() {
     const controller = new AbortController();
@@ -172,16 +235,17 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
       const preparedInputPlan =
         effectiveInputType === "tokens" || isImageModel
           ? null
-          : await services.buildEmbeddingInputPlan({
+          : (cachedSamples?.plan ??
+            (await services.buildEmbeddingInputPlan({
               model,
               inputType: effectiveInputType,
               snippets: runSnippets,
               files: activeFiles,
               onStatus: setInputPlanStatus,
-            });
+            })));
 
       setInputPlan(preparedInputPlan);
-      setStatus({ phase: "loading", message: "Preparing model", progress: 0.04 });
+      setStatus({ phase: "loading", message: cachedSamples ? "Loading sample embeddings" : "Preparing model", progress: 0.04 });
       const result = await services.createEmbeddingRun({
         model,
         outputMode: activeOutputMode,
@@ -190,15 +254,17 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
         snippets: runSnippets,
         files: activeFiles,
         inputPlan: preparedInputPlan,
+        loadVectors: cachedSamples?.loadVectors,
         onStatus: setStatus,
         signal: controller.signal,
       });
 
-      const runIndex = runs.length;
+      const runIndex = runSequence.current++;
       const runId = crypto.randomUUID();
       const run: RunRecord = {
         id: runId,
-        name: runName(effectiveInputType),
+        name: `Run ${runIndex + 1}`,
+        inputLabel: runName(effectiveInputType),
         model: model.label,
         spaceId: embeddingSpaceId(model, activeOutputMode),
         output: outputLabel(activeOutputMode, model.task),
@@ -210,7 +276,10 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
         points: result.points.map((point) => ({ ...point, id: `${runId}-${point.id}` })),
       };
 
+      setSampleMethod(null);
       setRuns((current) => [run, ...current.map((item) => ({ ...item, current: false, visible: false }))].slice(0, 4));
+      setPreviewId(null);
+      setSamplePage(0);
       setSelectedPointId(run.points[0]?.id ?? null);
       setQuery("");
       setShowNeighborhood(false);
@@ -231,6 +300,7 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
     const text = composerText.trim();
     if (!text || isImageModel) return;
 
+    setMobileInputsOpen(true);
     setSnippets((current) => [
       ...current,
       {
@@ -239,6 +309,33 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
       },
     ]);
     setComposerText("");
+  }
+
+  function activateInput(id: string) {
+    const point = inputPoints.get(id);
+    if (point && selectedPoint?.inputId !== id) {
+      selectPoint(point);
+    } else {
+      setPreviewId(previewId === id ? null : id);
+      if (point) setQuery("");
+    }
+  }
+
+  function changeSamplePage(nextPage: number) {
+    setSamplePage(nextPage);
+    if (sidebarRef.current) sidebarRef.current.scrollTop = 0;
+  }
+
+  function toggleSamples() {
+    setShowPlan(false);
+    setSnippets((current) => (samples.length ? current.filter((item) => !sampleLabel(item.id)) : [...SAMPLE_SNIPPETS, ...current]));
+    setSamplePage(0);
+    setPreviewId(null);
+    if (!savedRuns.length) {
+      setQuery("");
+      setSelectedPointId(null);
+      setShowNeighborhood(false);
+    }
   }
 
   function removeSnippet(id: string) {
@@ -251,14 +348,23 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
   }
 
   function toggleRunVisibility(id: string) {
+    setSampleMethod(null);
     setRuns((current) => current.map((run) => ({ ...run, visible: run.id === id })));
+    setPreviewId(null);
+    setSamplePage(0);
     setSelectedPointId(null);
     setQuery("");
     setShowNeighborhood(false);
   }
 
   function selectPoint(point: EmbeddingPoint) {
-    setRuns((current) => current.map((run) => ({ ...run, visible: run.points.some((candidate) => candidate.id === point.id) })));
+    setPreviewId(null);
+    if (!selectedRun?.points.includes(point)) {
+      setSampleMethod(null);
+      setRuns((current) => current.map((run) => ({ ...run, visible: run.points.includes(point) })));
+    }
+    const sampleIndex = samples.findIndex((sample) => sample.id === point.inputId);
+    if (sampleIndex >= 0) setSamplePage(Math.floor(sampleIndex / SAMPLE_PAGE_SIZE));
     setSelectedPointId(point.id);
     setQuery("");
   }
@@ -285,6 +391,7 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
   }
 
   function handleFilesSelected(nextFiles: File[]) {
+    setMobileInputsOpen(true);
     const compatibleFiles = nextFiles.filter((file) => isFileCompatibleWithModel(file, model));
     const rejectedCount = nextFiles.length - compatibleFiles.length;
 
@@ -294,7 +401,9 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
       return [...current, ...additions];
     });
     if (rejectedCount > 0) {
-      setFileMessage(`${rejectedCount} ${rejectedCount === 1 ? "file was" : "files were"} not added because ${model.label} cannot embed that type.`);
+      setFileMessage(
+        `${rejectedCount} ${rejectedCount === 1 ? "file was" : "files were"} not added because ${model.label} cannot embed that type.`,
+      );
     } else {
       setFileMessage("");
     }
@@ -372,22 +481,16 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
         >
           <div className="globalDropOverlayPanel">
             <strong>{dragOverlayState === "unsupported" ? "File is not supported" : "Drop files to add them"}</strong>
-            <span>{dragOverlayState === "unsupported" ? supportedFileLabel(model, activeOutputMode) : "Release anywhere in the app."}</span>
+            <span>
+              {dragOverlayState === "unsupported" ? supportedFileLabel(model, activeOutputMode) : "Release anywhere in the app."}
+            </span>
           </div>
         </div>
       ) : null}
-      <header className="topbar">
-        <div className="brand">
-          <div className="brandMark" aria-hidden="true">
-            {Array.from({ length: 9 }, (_, index) => (
-              <span key={index} />
-            ))}
-          </div>
-          <span>EmbeddingViz</span>
-        </div>
-
-        <div className="topbarActions">
-          {status.phase === "projecting" ? <button type="button" onClick={() => projectionController.current?.abort()}>Cancel projection</button> : null}
+      <aside className="leftPanel" aria-label="Workspace sidebar">
+        <header className="brand">
+          <img src="/brand/web-seo/android-chrome-192.png" width="38" height="38" alt="" />
+          EmbeddingViz
           <a
             className="githubLink"
             href="https://github.com/tsilva/embeddingviz"
@@ -398,11 +501,353 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
           >
             <GitHubMark />
           </a>
-          <button className="runButton" type="button" onClick={handleRun} disabled={!canRun} data-testid="run-projection">
-            {isWorking ? <Loader2 size={17} className="spin" /> : <Play size={17} fill="currentColor" />}
-            Run
+        </header>
+        <label className="searchBox">
+          <Search size={20} />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search points"
+            aria-label="Search points"
+            disabled={!selectedRun}
+          />
+        </label>
+
+        {runs.length > 1 && (
+          <button
+            className="runShortcut"
+            type="button"
+            onClick={() => {
+              historyRef.current?.querySelector<HTMLInputElement>("input:checked")?.focus();
+            }}
+          >
+            {selectedRun?.name} · {runs.length} saved runs <ChevronDown size={15} />
           </button>
+        )}
+        <div ref={sidebarRef} className={mobileInputsOpen ? "sidebarScroll open" : "sidebarScroll"}>
+          {activeOutputMode === "tokens" ? (
+            <section className="tokenMode">
+              <h2>Token table</h2>
+              <p>Plots the tokenizer vocabulary with a WebGL point layer.</p>
+            </section>
+          ) : (
+            <section>
+              <div className="inputWidgetHeader">
+                <h2>Inputs</h2>
+                <button
+                  className="mobileInputs"
+                  type="button"
+                  aria-expanded={mobileInputsOpen}
+                  onClick={() => {
+                    setMobileInputsOpen(!mobileInputsOpen);
+                    setShowPlan(false);
+                  }}
+                >
+                  Inputs <ChevronDown size={16} />
+                </button>
+                <span className={showInputCount ? undefined : "srOnly"}>
+                  {candidateInputCount.toLocaleString()} {candidateInputCount === 1 ? "item" : "items"}
+                </span>
+                {!isImageModel && lastPage > 0 && (
+                  <div className="samplePages" role="group" aria-label="Sample pages">
+                    <button type="button" title="Previous samples" disabled={!page} onClick={() => changeSamplePage(page - 1)}>
+                      <ChevronLeft size={17} />
+                    </button>
+                    <span aria-live="polite" className={showInputCount ? "srOnly" : undefined}>
+                      <span className="srOnly">Page </span>
+                      {page + 1} / {lastPage + 1}
+                    </span>
+                    <button type="button" title="Next samples" disabled={page === lastPage} onClick={() => changeSamplePage(page + 1)}>
+                      <ChevronRight size={17} />
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  aria-label="Input details"
+                  title="Input details"
+                  aria-expanded={showPlan}
+                  onClick={() => {
+                    setShowPlan(!showPlan);
+                    setMobileInputsOpen(true);
+                    if (sidebarRef.current) sidebarRef.current.scrollTop = 0;
+                  }}
+                >
+                  <Ellipsis size={19} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Add input"
+                  title="Add input"
+                  onClick={() => {
+                    setAddingInput(true);
+                    if (composerRef.current) composerRef.current.focus();
+                  }}
+                >
+                  <Plus size={21} />
+                </button>
+              </div>
+              {!isImageModel && (showPlan || !samples.length) && (
+                <div className="sampleControls">
+                  <button type="button" onClick={toggleSamples} disabled={isWorking}>
+                    {samples.length ? "Remove samples" : "Restore samples"}
+                  </button>
+                </div>
+              )}
+              <div className={showPlan || isPlanning || inputPlanStatus.phase === "error" ? "plan" : "plan collapsed"}>
+                <TokenPlanOverview
+                  inputPlan={inputPlan}
+                  status={inputPlanStatus}
+                  maxInputTokens={model.maxInputTokens}
+                  isImageModel={isImageModel}
+                  isClipTextModel={isClipTextModel}
+                />
+              </div>
+              <div className={`unifiedInputList ${showPlan ? "withPlan" : ""}`} aria-label="Added inputs">
+                {!candidateInputCount && <p className="emptyInputList">Add at least two inputs to run a projection.</p>}
+                {!isImageModel &&
+                  visibleSnippets.map((snippet) => {
+                    const sample = sampleLabel(snippet.id);
+                    const Icon = sample?.icon ?? Type;
+                    const selected = selectedPoint?.inputId === snippet.id;
+                    return (
+                      <div
+                        ref={selected ? selectedRowRef : null}
+                        className={`unifiedInputRow ${selected ? "selected" : ""}`}
+                        key={snippet.id}
+                        data-testid="input-row"
+                      >
+                        <button
+                          className="inputChoice"
+                          type="button"
+                          aria-pressed={selected}
+                          title={snippet.text}
+                          onClick={() => activateInput(snippet.id)}
+                        >
+                          <Icon size={21} />
+                          <span className="unifiedInputText">
+                            <strong>{sample?.name ?? trimText(snippet.text, 54)}</strong>
+                            {(showPlan || previewId === snippet.id) && <span className="inputTextPreview">{snippet.text}</span>}
+                            <InputItemMetadata item={inputPlanItemsById.get(snippet.id)} status={inputPlanStatus} />
+                          </span>
+                        </button>
+                        <button
+                          className="remove"
+                          type="button"
+                          title="Remove input"
+                          onClick={() => removeSnippet(snippet.id)}
+                          data-testid="remove-input"
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                {files.map((file) => {
+                  const itemId = filePlanItemId(file);
+                  const fileKind = classifyFile(file);
+                  const isImageFile = fileKind === "image";
+                  const isUnsupportedFile = !isFileCompatibleWithModel(file, model);
+                  const FileIcon = isImageFile ? ImageIcon : FileText;
+                  const previewUrl = isImageFile ? imagePreviewUrls[itemId] : undefined;
+                  return (
+                    <div
+                      className={`unifiedInputRow ${selectedPoint?.inputId === itemId ? "selected" : ""} ${previewUrl ? "hasImagePreview" : ""} ${isUnsupportedFile ? "unsupportedInput" : ""}`}
+                      key={itemId}
+                      ref={selectedPoint?.inputId === itemId ? selectedRowRef : null}
+                      aria-disabled={isUnsupportedFile}
+                      data-testid="input-row"
+                    >
+                      <button
+                        className="inputChoice"
+                        type="button"
+                        aria-pressed={selectedPoint?.inputId === itemId}
+                        onClick={() => activateInput(itemId)}
+                      >
+                        <FileIcon size={20} />
+                        <span className="unifiedInputText">
+                          <strong title={file.name}>{file.name}</strong>
+                          {previewId === itemId && <span>{file.name}</span>}
+                          <span>
+                            {fileKind === "image" ? "Image" : fileKind === "pdf" ? "PDF" : "File"} · {fileDetailLabel(file)}
+                          </span>
+                          {isUnsupportedFile ? (
+                            <span className="inputItemMeta skipped" data-testid="input-item-meta">
+                              <span>Unsupported</span>
+                              <small>Not embedded by {model.label}</small>
+                            </span>
+                          ) : (
+                            <InputItemMetadata
+                              item={inputPlanItemsById.get(itemId)}
+                              status={inputPlanStatus}
+                              isImageModel={isImageModel}
+                            />
+                          )}
+                        </span>
+                      </button>
+                      {previewUrl ? (
+                        <div className="imageHoverPreview" data-testid="image-hover-preview" aria-hidden="true">
+                          <img src={previewUrl} alt="" />
+                        </div>
+                      ) : null}
+                      <button
+                        className="remove"
+                        type="button"
+                        title="Remove input"
+                        onClick={() => removeFile(itemId)}
+                        data-testid="remove-input"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+          {savedRuns.length > 0 && (
+            <section ref={historyRef} className="runsList" hidden={runs.length === 1 && !showPlan}>
+              <h2>Runs</h2>
+              <p>Each projection has its own axes.</p>
+              {savedRuns.map((run) => (
+                <div className={`runCard ${run.current ? "current" : ""}`} key={run.id}>
+                  <span className="swatch" style={{ backgroundColor: run.color }} />
+                  <div className="runCardBody">
+                    <strong>
+                      {run.name} · {run.inputLabel}
+                      {run.current ? " (latest)" : ""}
+                    </strong>
+                    <span>
+                      {run.reduction} · {run.count} points · {run.model}
+                    </span>
+                    <span>{run.output}</span>
+                  </div>
+                  <label className="checkbox">
+                    <span className="srOnly">
+                      View {run.name} · {run.model} · {run.output} · {run.reduction}
+                    </span>
+                    <input type="radio" name="displayed-run" checked={run.visible} onChange={() => toggleRunVisibility(run.id)} />
+                  </label>
+                </div>
+              ))}
+            </section>
+          )}
         </div>
+
+        <footer className="controls">
+          {fileMessage && (
+            <p className="inputMessage" role="status">
+              {fileMessage}
+            </p>
+          )}
+          {activeOutputMode !== "tokens" && showComposer && (
+            <div className="composer">
+              <textarea
+                ref={composerRef}
+                autoFocus={addingInput}
+                rows={1}
+                value={composerText}
+                onChange={(event) => setComposerText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !composerText) setAddingInput(false);
+                  if (event.key === "Enter" && !event.altKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    addComposerText();
+                  }
+                }}
+                placeholder={isImageModel ? "Drag image files here. This model embeds images only." : "Add text or drop files"}
+                readOnly={isImageModel}
+                title="Enter to add, Alt+Enter for a new line"
+                aria-label="Input text or dropped files"
+                data-testid="input-composer"
+              />
+              <label className="attach" title="Choose files">
+                <Paperclip size={18} />
+                <input
+                  type="file"
+                  multiple
+                  aria-label="Choose files"
+                  onChange={(event) => {
+                    handleFilesSelected(Array.from(event.target.files ?? []));
+                    event.target.value = "";
+                  }}
+                />
+              </label>
+              {addingInput && !composerText && samples.length > 0 && model === MODEL_PRESETS[0] && (
+                <button type="button" aria-label="Close input" onClick={() => setAddingInput(false)}>
+                  <X size={16} />
+                </button>
+              )}
+              {draftSnippetText && (
+                <button type="button" title="Add text" onClick={addComposerText}>
+                  <Plus size={19} />
+                </button>
+              )}
+            </div>
+          )}
+          {(showPlan || isClipTextModel || model.outputModes.length > 1) && <p className="compatLine">{model.summary}</p>}
+          <div className="output" hidden={model.outputModes.length === 1 && !showPlan}>
+            <div className="selectShell">
+              <select
+                id="output"
+                aria-label="Output"
+                disabled={isWorking}
+                value={activeOutputMode}
+                onChange={(event) => chooseOutputMode(event.target.value as OutputMode)}
+              >
+                {model.outputModes.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {outputLabel(mode, model.task)}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={16} />
+            </div>
+          </div>
+          <div className="modelRow">
+            <div className="selectShell">
+              <select
+                id="model"
+                aria-label="Model"
+                title={model.id}
+                disabled={isWorking}
+                value={modelId}
+                onChange={(event) => handleModelChange(event.target.value)}
+              >
+                {MODEL_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset === MODEL_PRESETS[0] ? "MiniLM-L3-v2" : preset.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={16} />
+            </div>
+            <button className="runButton" type="button" onClick={handleRun} disabled={!canRun} data-testid="run-projection">
+              {isWorking ? <Loader2 size={17} className="spin" /> : <Play size={17} />}
+              Run
+            </button>
+          </div>
+        </footer>
+      </aside>
+
+      <div className="workspace">
+        {(isWorking || status.phase === "error" || status.message.includes("needs at least")) && (
+          <div className={`runStatus ${status.phase}`} role={status.phase === "error" ? "alert" : "status"}>
+            {status.message}
+            {status.phase === "error" && runs.length > 0 ? " Previous result is still available in the inspector." : ""}
+            {!isWorking && (
+              <button type="button" onClick={() => setStatus({ phase: "idle", message: "Ready", progress: 0 })}>
+                Dismiss
+              </button>
+            )}
+            {status.phase === "projecting" && (
+              <button type="button" onClick={() => projectionController.current?.abort()}>
+                Cancel projection
+              </button>
+            )}
+          </div>
+        )}
         <div
           className={`progressTrack ${isWorking ? "active" : ""}`}
           role="progressbar"
@@ -413,272 +858,128 @@ function App({ embeddingServices }: { embeddingServices?: Partial<EmbeddingServi
         >
           <span style={{ width: `${Math.round(status.progress * 100)}%` }} />
         </div>
-      </header>
-
-      <div className={`runStatus ${status.phase}`} role={status.phase === "error" ? "alert" : "status"} aria-live={status.phase === "error" ? "assertive" : "polite"}>
-        {status.message}
-        {status.phase === "error" && runs.length > 0 ? " Previous result is still available in the inspector." : ""}
-      </div>
-
-      <div className="workspace">
-        <aside className="leftPanel">
-          <section className="controlSection">
-            <label className="fieldLabel" htmlFor="model">
-              Model
-            </label>
-            <div className="selectShell">
-              <select id="model" disabled={isWorking} value={modelId} onChange={(event) => handleModelChange(event.target.value)}>
-                {MODEL_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.id}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={16} />
-            </div>
-            <p className="compatLine">
-              <span />
-              {model.summary}
-            </p>
-          </section>
-
-          <section className="controlSection">
-            <label className="fieldLabel" htmlFor="output">
-              Output
-            </label>
-            <div className="selectShell">
-              <select id="output" disabled={isWorking} value={activeOutputMode} onChange={(event) => chooseOutputMode(event.target.value as OutputMode)}>
-                {model.outputModes.map((mode) => (
-                  <option key={mode} value={mode}>
-                    {outputLabel(mode, model.task)}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={16} />
-            </div>
-          </section>
-
-          {activeOutputMode === "tokens" ? (
-            <section className="controlSection">
-              <span className="fieldLabel">Token table</span>
-              <p className="notice tokenModeNotice">Plots the tokenizer vocabulary with a WebGL point layer.</p>
-            </section>
-          ) : (
-            <section className="controlSection inputWidgetSection">
-              <div className="inputWidgetHeader">
-                <span className="fieldLabel">Inputs</span>
-                <span className="counter">{candidateInputCount.toLocaleString()} items</span>
-              </div>
-
-              <div className="inputWidget">
-                <textarea
-                  value={composerText}
-                  onChange={(event) => setComposerText(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.altKey) {
-                      event.preventDefault();
-                      addComposerText();
-                    }
-                  }}
-                  placeholder={
-                    isImageModel
-                      ? "Drag image files here. This model embeds images only."
-                      : "Type text or drag files/images here. Enter adds, Alt+Enter newline."
-                  }
-                  readOnly={isImageModel}
-                  aria-label="Input text or dropped files"
-                  data-testid="input-composer"
-                />
-                {fileMessage ? <p className="inputMessage">{fileMessage}</p> : null}
-
-                <TokenPlanOverview
-                  inputPlan={inputPlan}
-                  status={inputPlanStatus}
-                  maxInputTokens={model.maxInputTokens}
-                  isImageModel={isImageModel}
-                  isClipTextModel={isClipTextModel}
-                />
-
-                <div className="unifiedInputList" aria-label="Added inputs">
-                  {!candidateInputCount ? <p className="emptyInputList">Type text, or drag files into the box above.</p> : null}
-                  {!isImageModel
-                    ? snippets.map((snippet) => (
-                        <div className="unifiedInputRow" key={snippet.id} data-testid="input-row">
-                          <Type size={16} />
-                          <div className="unifiedInputText">
-                            <strong title={snippet.text}>{trimText(snippet.text, 54)}</strong>
-                            <span className="inputTextPreview" title={snippet.text}>{snippet.text}</span>
-                            <InputItemMetadata item={inputPlanItemsById.get(snippet.id)} status={inputPlanStatus} />
-                          </div>
-                          <button type="button" title="Remove input" onClick={() => removeSnippet(snippet.id)} data-testid="remove-input">
-                            <X size={15} />
-                          </button>
-                        </div>
-                      ))
-                    : null}
-                  {files.map((file) => {
-                    const itemId = filePlanItemId(file);
-                    const fileKind = classifyFile(file);
-                    const isImageFile = fileKind === "image";
-                    const isUnsupportedFile = !isFileCompatibleWithModel(file, model);
-                    const FileIcon = isImageFile ? ImageIcon : FileText;
-                    const previewUrl = isImageFile ? imagePreviewUrls[itemId] : undefined;
-                    return (
-                      <div
-                        className={`unifiedInputRow ${previewUrl ? "hasImagePreview" : ""} ${isUnsupportedFile ? "unsupportedInput" : ""}`}
-                        key={itemId}
-                        aria-disabled={isUnsupportedFile}
-                        data-testid="input-row"
-                      >
-                        <FileIcon size={16} />
-                        <div className="unifiedInputText">
-                          <strong title={file.name}>{file.name}</strong>
-                          <span>{fileKind === "image" ? "Image" : fileKind === "pdf" ? "PDF" : "File"} · {fileDetailLabel(file)}</span>
-                          {isUnsupportedFile ? (
-                            <div className="inputItemMeta skipped" data-testid="input-item-meta">
-                              <span>Unsupported</span>
-                              <small>Not embedded by {model.label}</small>
-                            </div>
-                          ) : (
-                            <InputItemMetadata
-                              item={inputPlanItemsById.get(itemId)}
-                              status={inputPlanStatus}
-                              isImageModel={isImageModel}
-                            />
-                          )}
-                        </div>
-                        {previewUrl ? (
-                          <div className="imageHoverPreview" data-testid="image-hover-preview" aria-hidden="true">
-                            <img src={previewUrl} alt="" />
-                          </div>
-                        ) : null}
-                        <button type="button" title="Remove input" onClick={() => removeFile(itemId)} data-testid="remove-input">
-                          <X size={15} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </section>
-          )}
-
-        </aside>
-
         <ScatterPlot
-          key={visibleRuns[0]?.id ?? "empty"}
+          key={selectedRun?.id ?? "empty"}
           runs={runs}
-          selectedPointId={selectedPointId}
+          selectedPointId={selectedPoint?.id ?? null}
           query={query}
           is3d={is3d}
+          autoRotate={autoRotate}
+          onAutoRotateChange={setAutoRotate}
           reduction={reduction}
           isWorking={isWorking}
+          inputCount={candidateInputCount}
+          tokenMode={activeOutputMode === "tokens"}
           neighborhoodPointIds={neighborhoodPointIds}
-          onQueryChange={setQuery}
           onPointSelect={selectPoint}
-          onReductionChange={setReduction}
+          instantProjection={instantProjection}
+          onReductionChange={chooseReduction}
           onToggle3d={setIs3d}
         />
 
-        <aside className="rightPanel">
-          <div className="panelHeader">
-            <h2>Inspector</h2>
-            <span>{runs.length.toLocaleString()} {runs.length === 1 ? "run" : "runs"}</span>
-          </div>
-
-          <div className="runsList">
-            {runs.length > 0 ? <p className="runComparisonNote">Choose one run to view. Each projection has its own axes.</p> : null}
-            {runs.length === 0 ? (
-              <div className="emptyRuns">
-                <span>Run comparison appears after projection.</span>
-              </div>
-            ) : null}
-            {runs.map((run) => (
-              <div className={`runCard ${run.current ? "current" : ""}`} key={run.id}>
-                <span className="swatch" style={{ backgroundColor: run.color }} />
-                <div className="runCardBody">
-                  <strong>{run.name}</strong>
-                  <span>{run.model} · {run.count} points</span>
-                  <span>{run.output} · {run.reduction}</span>
+        <aside className={`rightPanel ${expanded ? "expanded" : ""}`} aria-label="Inspector">
+          {selectedPoint && selectedRun ? (
+            <>
+              <div className="selection">
+                <div className="pointTitle">
+                  <span className="swatch" style={{ backgroundColor: selectedSample?.color ?? selectedRun.color }} />
+                  <h2 title={selectedPoint.label} data-testid="selected-point-label">
+                    {selectedSample?.name ?? selectedPoint.label}
+                  </h2>
                 </div>
-                <label className="checkbox">
-                  <span className="srOnly">View {run.model} · {run.output} · {run.reduction}</span>
-                  <input type="radio" name="displayed-run" checked={run.visible} onChange={() => toggleRunVisibility(run.id)} />
-                </label>
-              </div>
-            ))}
-          </div>
-
-          <div className="selectedPanel" aria-label="Selected point">
-            <h2>Selected point</h2>
-            {selectedPoint ? (
-              <>
-                <span className="metaLabel">
-                  {selectedPoint.kind === "token" ? "Subword token" : selectedPoint.kind === "image" ? "Image" : "Label"}
-                </span>
-                <strong data-testid="selected-point-label">{selectedPoint.label}</strong>
-                <p className="selectedSummary">
-                  {selectedPoint.kind === "token"
-                    ? `Raw token ${selectedPoint.rawToken ?? selectedPoint.snippet}${selectedPoint.tokenId === undefined ? "" : ` · id ${selectedPoint.tokenId}`}`
-                    : selectedPoint.snippet}
-                </p>
-                <div className="selectedMetaStrip">
-                  <span>{selectedPoint.source}</span>
-                  <span>{selectedPoint.output}</span>
-                  <span>{selectedPoint.vector.length} dims</span>
-                </div>
-                <details className="selectedDetails">
-                  <summary>Details</summary>
-                  {selectedPoint.kind !== "token" && selectedPoint.chunkIndex ? (
-                    <p>
-                      Chunk {selectedPoint.chunkIndex} of {selectedPoint.chunkCount ?? 1}
-                      {selectedPoint.tokenStart && selectedPoint.tokenEnd
-                        ? ` · tokens ${selectedPoint.tokenStart.toLocaleString()}-${selectedPoint.tokenEnd.toLocaleString()}`
-                        : ""}
-                      {selectedPoint.tokenCount ? ` · ${selectedPoint.tokenCount.toLocaleString()} tokens` : ""}
+                {(expanded || selectedRun.id !== sampleRun.id || model.label !== selectedRun.model) && (
+                  <span className="runInfo" title={selectedRun.output}>
+                    {runs.length > 1 && `${selectedRun.name} · `}
+                    {selectedRun.model} · {selectedRun.count} points
+                  </span>
+                )}
+                {expanded && (
+                  <div className="pointDetails">
+                    <p className="selectedSummary">
+                      {selectedPoint.kind === "token"
+                        ? `Raw token ${selectedPoint.rawToken ?? selectedPoint.snippet}${selectedPoint.tokenId === undefined ? "" : ` · id ${selectedPoint.tokenId}`}`
+                        : selectedPoint.snippet}
                     </p>
-                  ) : null}
-                  <p>{selectedPoint.kind === "token" ? "Tokenizer item" : selectedPoint.kind === "image" ? "Image embedding" : "Text embedding"}</p>
-                </details>
-                <div className="nearestPanel">
-                  <div className="nearestHeader">
-                    <div>
-                      <h3>Nearest points</h3>
-                      <span>{selectedRun ? `Cosine similarity · ${selectedRun.model} · matching outputs across saved runs` : "Cosine similarity"}</span>
+                    <div className="selectedMetaStrip">
+                      <span>{selectedPoint.source}</span>
+                      <span>{selectedPoint.output}</span>
+                      <span>{selectedPoint.vector?.length ?? selectedPoint.preview?.dimensions} dims</span>
                     </div>
+
+                    {selectedPoint.kind !== "token" && selectedPoint.chunkIndex ? (
+                      <p>
+                        Chunk {selectedPoint.chunkIndex} of {selectedPoint.chunkCount ?? 1}
+                        {selectedPoint.tokenStart && selectedPoint.tokenEnd
+                          ? ` · tokens ${selectedPoint.tokenStart.toLocaleString()}-${selectedPoint.tokenEnd.toLocaleString()}`
+                          : ""}
+                        {selectedPoint.tokenCount ? ` · ${selectedPoint.tokenCount.toLocaleString()} tokens` : ""}
+                      </p>
+                    ) : null}
+                    <p>
+                      {selectedPoint.kind === "token"
+                        ? "Tokenizer item"
+                        : selectedPoint.kind === "image"
+                          ? "Image embedding"
+                          : "Text embedding"}
+                    </p>
+                  </div>
+                )}
+              </div>
+              <div className="nearestPanel">
+                <div className="nearestHeader">
+                  <h3 title="Cosine similarity across compatible saved runs">Nearest points</h3>
+                  {(expanded || showNeighborhood) && (
                     <label className="neighborhoodToggle">
-                      <input type="checkbox" checked={showNeighborhood} onChange={(event) => setShowNeighborhood(event.target.checked)} />
-                      <span>Show neighborhood</span>
+                      <input
+                        type="checkbox"
+                        checked={showNeighborhood}
+                        onChange={(event) => setShowNeighborhood(event.target.checked)}
+                      />
+                      Show neighborhood
                     </label>
-                  </div>
-                  <div className="nearestGroups">
-                    {nearestNeighbors.length === 0 ? <p className="muted">No comparable points in visible runs.</p> : null}
-                    {nearestNeighbors.map((neighbor) => (
-                      <button
-                        className="nearestRow"
-                        type="button"
-                        key={neighbor.point.id}
-                        onClick={() => selectPoint(neighbor.point)}
-                        data-testid="nearest-row"
-                      >
-                        <span className="nearestRowText">
-                          <strong>{neighbor.point.label}</strong>
-                          <small>{neighbor.point.source}</small>
-                          <small className="nearestRunLine">
-                            <span className="swatch" style={{ backgroundColor: neighbor.run.color }} />
-                            {neighbor.run.name} · {neighbor.run.current ? "Current" : "Previous"}
-                          </small>
-                        </span>
-                        <code>{neighbor.similarity.toFixed(4)}</code>
-                      </button>
-                    ))}
-                  </div>
+                  )}
                 </div>
-              </>
-            ) : (
-              <p className="muted">No point selected.</p>
-            )}
-          </div>
+                {expanded && <p>{runs.length > 1 ? "Cosine similarity across compatible runs" : "Cosine similarity"}</p>}
+                <div className="nearestGroups" key={selectedPoint.id}>
+                  {!nearestNeighbors.length && <p>No comparable points in saved runs.</p>}
+                  {nearestNeighbors.map(({ point, run, similarity }) => (
+                    <button
+                      className="nearestRow"
+                      type="button"
+                      key={point.id}
+                      onClick={() => selectPoint(point)}
+                      title={point.label + " · " + point.source + " · " + run.name}
+                      data-testid="nearest-row"
+                    >
+                      <span>
+                        <strong>{sampleLabel(point.inputId)?.name ?? point.label}</strong>
+                        {expanded && (
+                          <small>
+                            {point.source} · {run.name} · {run.reduction} · {run.current ? "Current" : "Previous"}
+                          </small>
+                        )}
+                      </span>
+                      {!expanded && runs.length > 1 && (
+                        <small className="neighborRun">
+                          {run.name} · {run.reduction}
+                        </small>
+                      )}
+                      <code>{similarity.toFixed(4)}</code>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="expand"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+                title={expanded ? "Collapse details" : "Show details"}
+              >
+                {expanded ? <ChevronDown size={20} /> : <ChevronUp size={20} />}
+              </button>
+            </>
+          ) : null}
         </aside>
       </div>
     </div>
@@ -793,7 +1094,9 @@ function TokenPlanOverview({
       <div className="inputPlanStats">
         <span>{inputPlan.totalTokens.toLocaleString()} tokens</span>
         <span>{inputPlan.totalChunks.toLocaleString()} chunks</span>
-        <span>{inputPlan.chunkSize.toLocaleString()} usable / {maxInputTokens.toLocaleString()} max</span>
+        <span>
+          {inputPlan.chunkSize.toLocaleString()} usable / {maxInputTokens.toLocaleString()} max
+        </span>
         <span>{inputPlan.overlapTokens.toLocaleString()} token overlap</span>
       </div>
     </div>
@@ -815,29 +1118,31 @@ function InputItemMetadata({
 
   if (item) {
     return (
-      <div className={`inputItemMeta ${item.status}`} data-testid="input-item-meta">
+      <span className={`inputItemMeta ${item.status}`} title={item.message} data-testid="input-item-meta">
         <span>{item.tokenCount.toLocaleString()} tokens</span>
-        <span>{item.chunkCount.toLocaleString()} {item.chunkCount === 1 ? "chunk" : "chunks"}</span>
-        <small title={item.message}>{item.message}</small>
-      </div>
+        <span>
+          {item.chunkCount.toLocaleString()} {item.chunkCount === 1 ? "chunk" : "chunks"}
+        </span>
+        {item.status !== "ready" && <small>{item.message}</small>}
+      </span>
     );
   }
 
   if (status.phase === "loading") {
     return (
-      <div className="inputItemMeta pending" data-testid="input-item-meta">
+      <span className="inputItemMeta pending" data-testid="input-item-meta">
         <span>Counting...</span>
         <small>tokenizing input</small>
-      </div>
+      </span>
     );
   }
 
   if (status.phase === "error") {
     return (
-      <div className="inputItemMeta skipped" data-testid="input-item-meta">
+      <span className="inputItemMeta skipped" data-testid="input-item-meta">
         <span>Plan failed</span>
         <small>{status.message}</small>
-      </div>
+      </span>
     );
   }
 
@@ -845,11 +1150,7 @@ function InputItemMetadata({
 }
 
 function devMockEmbeddingServices(): Partial<EmbeddingServices> {
-  if (
-    !import.meta.env.DEV ||
-    typeof window === "undefined" ||
-    !new URLSearchParams(window.location.search).has("mockEmbeddings")
-  ) {
+  if (!import.meta.env.DEV || typeof window === "undefined" || !new URLSearchParams(window.location.search).has("mockEmbeddings")) {
     return {};
   }
 
@@ -888,6 +1189,7 @@ function devMockEmbeddingServices(): Partial<EmbeddingServices> {
         .filter((input) => input.text)
         .map((input, index) => ({
           id: `mock-input-${index}`,
+          inputId: input.id,
           text: input.text,
           label: input.label,
           parentLabel: input.label,
@@ -914,7 +1216,9 @@ function devMockEmbeddingServices(): Partial<EmbeddingServices> {
       };
     },
     createEmbeddingRun: async ({ snippets, inputPlan, reduction, onStatus }) => {
-      const labels = inputPlan?.samples.map((sample) => sample.label) ?? snippets.filter((snippet) => snippet.text.trim()).map((snippet) => snippet.text.trim());
+      const labels =
+        inputPlan?.samples.map((sample) => sample.label) ??
+        snippets.filter((snippet) => snippet.text.trim()).map((snippet) => snippet.text.trim());
       onStatus({ phase: "embedding", message: "Mock embeddings", progress: 0.6 });
       onStatus({ phase: "projecting", message: `Running ${reduction}`, progress: 0.85 });
       onStatus({ phase: "ready", message: `Mock ${reduction} complete`, progress: 1 });
@@ -923,6 +1227,7 @@ function devMockEmbeddingServices(): Partial<EmbeddingServices> {
         explained: [0.8, 0.15, 0.05],
         points: labels.map((label, index) => ({
           id: `mock-point-${index}`,
+          inputId: inputPlan?.samples[index]?.inputId,
           label,
           parentLabel: label,
           snippet: label,
@@ -951,7 +1256,7 @@ function runName(inputType: InputType) {
   return "Inputs";
 }
 
-function outputLabel(outputMode: OutputMode, task?: typeof MODEL_PRESETS[number]["task"]) {
+function outputLabel(outputMode: OutputMode, task?: (typeof MODEL_PRESETS)[number]["task"]) {
   if (task === "clip-text") return "CLIP embedding";
   if (task === "text-generation") {
     if (outputMode === "final") return "Final LM value state";
@@ -965,7 +1270,7 @@ function outputLabel(outputMode: OutputMode, task?: typeof MODEL_PRESETS[number]
   return "Final embedding";
 }
 
-function supportedFileLabel(model: typeof MODEL_PRESETS[number], outputMode: OutputMode) {
+function supportedFileLabel(model: (typeof MODEL_PRESETS)[number], outputMode: OutputMode) {
   if (outputMode === "tokens") return "Switch Output away from Token table to add files.";
   if (model.task === "image-feature-extraction") return "Supported files: images.";
   if (model.supportsImages) return "Supported files: text, PDF, and images.";
@@ -993,22 +1298,18 @@ function classifyFile(file: File) {
   return "unsupported";
 }
 
-function isMimeCompatibleWithModel(mimeType: string, model: typeof MODEL_PRESETS[number]) {
+function isMimeCompatibleWithModel(mimeType: string, model: (typeof MODEL_PRESETS)[number]) {
   const kind = classifyFileMime(mimeType);
   if (kind === "image") return model.supportsImages;
   if (kind === "text" || kind === "pdf") return model.task !== "image-feature-extraction";
   return false;
 }
 
-function isFileCompatibleWithModel(file: File, model: typeof MODEL_PRESETS[number]) {
+function isFileCompatibleWithModel(file: File, model: (typeof MODEL_PRESETS)[number]) {
   const kind = classifyFile(file);
   if (kind === "image") return model.supportsImages;
   if (kind === "text" || kind === "pdf") return model.task !== "image-feature-extraction";
   return false;
-}
-
-function filePlanItemId(file: File) {
-  return `${file.name}-${file.size}-${file.lastModified}`;
 }
 
 function fileDetailLabel(file: File) {

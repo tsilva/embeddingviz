@@ -12,7 +12,8 @@
     "test": "vitest run",
     "test:deps": "node scripts/dependency-smoke.mjs",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "precompute": "node scripts/precompute-samples.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",

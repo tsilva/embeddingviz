@@ -10,9 +10,9 @@ EmbeddingViz shows how an embedding model represents text, files and tokens as p
 
 ## Try it
 
-[Open EmbeddingViz](https://embeddingviz.tsilva.eu/) and enter several short phrases. Try two similar phrases and one about a different subject. Run the model and select a point to see which phrase it represents.
+[Open EmbeddingViz](https://embeddingviz.tsilva.eu/) to explore 912 precomputed examples. Select a point to see its closest matches under **Nearest points**. Expand the bottom panel to read the original text.
 
-Switch between PCA and UMAP to see how the layout changes. The model runs in your browser and may download files from Hugging Face. Your run history lasts only for the current page session.
+To try your own phrases, open **…** beside **Inputs**, choose **Remove samples**, then enter at least two phrases. Press Enter after each and choose **Run**. The model runs in your browser and may download files from Hugging Face.
 
 [Model options, local setup and development](docs/development.md)
 

@@ -1,4 +1,4 @@
-import type { ModelPreset, TextSnippet } from "./types";
+import type { ModelPreset } from "./types";
 
 const SMOLLM2_LAYER_COUNT = 30;
 const SMOLLM2_LAYER_OUTPUTS = Array.from({ length: SMOLLM2_LAYER_COUNT }, (_, index) => `hidden-${SMOLLM2_LAYER_COUNT - 1 - index}` as const);
@@ -52,57 +52,6 @@ export const MODEL_PRESETS: ModelPreset[] = [
   },
 ];
 
-export const SAMPLE_SNIPPETS: TextSnippet[] = [
-  {
-    id: "s1",
-    text: "Thunderstorms rolled across the harbor before sunrise.",
-  },
-  {
-    id: "s2",
-    text: "A cold front brought steady rain to the valley.",
-  },
-  {
-    id: "s3",
-    text: "Bright afternoon sunlight cleared the morning fog.",
-  },
-  {
-    id: "s4",
-    text: "Trail runners climbed the ridge above the pine forest.",
-  },
-  {
-    id: "s5",
-    text: "Backpackers followed a rocky path through alpine meadows.",
-  },
-  {
-    id: "s6",
-    text: "A mountain guide checked the map beside the campsite.",
-  },
-  {
-    id: "s7",
-    text: "Neural networks learn useful patterns from examples.",
-  },
-  {
-    id: "s8",
-    text: "Transformers convert tokens into contextual vectors.",
-  },
-  {
-    id: "s9",
-    text: "Embedding spaces reveal semantic neighborhoods.",
-  },
-  {
-    id: "s10",
-    text: "The chef simmered tomato sauce with basil and garlic.",
-  },
-  {
-    id: "s11",
-    text: "Fresh bread cooled on the kitchen counter after baking.",
-  },
-  {
-    id: "s12",
-    text: "The recipe called for olive oil, lemon, and herbs.",
-  },
-];
-
 export const TOKEN_SAMPLE = [
   "transformers",
   "embedding",
@@ -123,3 +72,7 @@ export const TOKEN_SAMPLE = [
   "window",
   "bird",
 ];
+
+export function filePlanItemId(file: File) {
+  return `${file.name}-${file.size}-${file.lastModified}`;
+}

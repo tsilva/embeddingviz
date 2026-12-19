@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Search, ZoomIn, ZoomOut, RotateCcw, Box } from "lucide-react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Plus, Minus, Pause, Play, RotateCcw, ChartScatter } from "lucide-react";
+import { sampleLabel } from "./sampleLabels";
 import type { EmbeddingPoint, ReductionMethod, RunRecord } from "../types";
 import { INITIAL_CAMERA, rotatePoint, type CameraAngles } from "../lib/camera";
 
@@ -8,10 +9,14 @@ interface ScatterPlotProps {
   selectedPointId: string | null;
   query: string;
   is3d: boolean;
+  autoRotate: boolean;
+  onAutoRotateChange: (enabled: boolean) => void;
   reduction: ReductionMethod;
+  instantProjection: boolean;
   isWorking: boolean;
   neighborhoodPointIds: Set<string> | null;
-  onQueryChange: (query: string) => void;
+  inputCount: number;
+  tokenMode: boolean;
   onPointSelect: (point: EmbeddingPoint) => void;
   onReductionChange: (reduction: ReductionMethod) => void;
   onToggle3d: (enabled: boolean) => void;
@@ -27,7 +32,10 @@ interface ProjectedPoint {
   color: string;
   cx: number;
   cy: number;
+  depth: number;
 }
+
+type ProjectionOrigins = Map<string, { x: number; y: number; depth: number }>;
 
 interface ViewState {
   scale: number;
@@ -45,6 +53,10 @@ const PICK_RADIUS = 12;
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 12;
 const ZOOM_STEP = 1.35;
+const PROJECTION_DURATION_MS = 480;
+const ROTATION_PERIOD_MS = 60_000;
+const ROTATION_IDLE_MS = 1500;
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 const INITIAL_VIEW: ViewState = { scale: 1, offsetX: 0, offsetY: 0 };
 const PLOT_LABEL_MAX_CHARS = 32;
 const PLOT_LABEL_EDGE_GUTTER = 14;
@@ -52,28 +64,73 @@ const SEARCH_LABEL_LIMIT = 8;
 const REDUCTION_METHODS: ReductionMethod[] = ["PCA", "UMAP", "t-SNE"];
 const webGlPrograms = new WeakMap<WebGLRenderingContext, NonNullable<ReturnType<typeof createProgram>>>();
 
+function useReducedMotion() {
+  const [reducedMotion, setReducedMotion] = useState(false);
+  useEffect(() => {
+    const preference = window.matchMedia?.(REDUCED_MOTION);
+    if (!preference) return;
+    const update = () => setReducedMotion(preference.matches);
+    update();
+    preference.addEventListener("change", update);
+    return () => preference.removeEventListener("change", update);
+  }, []);
+  return reducedMotion;
+}
+
 export function ScatterPlot({
   runs,
   selectedPointId,
   query,
   is3d: requested3d,
+  autoRotate,
+  onAutoRotateChange,
   reduction,
+  instantProjection,
   isWorking,
   neighborhoodPointIds,
-  onQueryChange,
+  inputCount,
+  tokenMode,
   onPointSelect,
   onReductionChange,
   onToggle3d,
 }: ScatterPlotProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hasDrawnPoints = useRef(false);
-  const dragRef = useRef<{ startX: number; startY: number; startView: ViewState; startCamera: CameraAngles; moved: boolean } | null>(null);
-  const primaryButtonDownRef = useRef(false);
+  const dragRef = useRef<{ startX: number; startY: number; startView: ViewState; startCamera: CameraAngles; moved: boolean } | null>(
+    null,
+  );
+  const suppressClick = useRef(false);
   const [view, setView] = useState<ViewState>(INITIAL_VIEW);
   const [camera, setCamera] = useState<CameraAngles>(INITIAL_CAMERA);
+  const reducedMotion = useReducedMotion();
+  const [interacting, setInteracting] = useState(false);
+  const resumeTimer = useRef<number | undefined>(undefined);
   const [hoveredPointId, setHoveredPointId] = useState<string | null>(null);
+  const [motion, setMotion] = useState<{ origins: ProjectionOrigins; progress: number } | null>(null);
+  const origins = motion?.origins;
+
+  useEffect(() => {
+    if (!origins) return;
+    const start = performance.now();
+    const advance = (now: number) => {
+      const t = clamp((now - start) / PROJECTION_DURATION_MS, 0, 1);
+      // Accelerate gently, then spend more of the transition settling into place.
+      const progress = 1 - (1 - t) ** 3 * (1 + 3 * t);
+      setMotion((current) => {
+        if (current?.origins !== origins) return current;
+        return t === 1 ? null : { origins, progress };
+      });
+      if (t < 1) frame = requestAnimationFrame(advance);
+    };
+    let frame = requestAnimationFrame(advance);
+    return () => cancelAnimationFrame(frame);
+  }, [origins]);
+
   const points = useMemo<PlotPoint[]>(
-    () => runs.filter((run) => run.visible).flatMap((run) => run.points.map((point) => ({ point, color: run.color }))),
+    () =>
+      runs
+        .filter((run) => run.visible)
+        .flatMap((run) => run.points.map((point) => ({ point, color: sampleLabel(point.inputId)?.color ?? run.color }))),
     [runs],
   );
   const hasPoints = points.length > 0;
@@ -84,27 +141,80 @@ export function ScatterPlot({
     const normalizedQuery = query.toLowerCase();
     return points.filter(({ point }) => {
       if (neighborhoodPointIds && !neighborhoodPointIds.has(point.id)) return false;
-      const target = `${point.label} ${point.snippet} ${point.source}`.toLowerCase();
+      const target = `${sampleLabel(point.inputId)?.name ?? ""} ${point.label} ${point.snippet} ${point.source}`.toLowerCase();
       return target.includes(normalizedQuery);
     });
   }, [neighborhoodPointIds, points, query]);
 
+  function pauseForInteraction() {
+    if (!is3d || !autoRotate || reducedMotion) return;
+    setInteracting(true);
+    window.clearTimeout(resumeTimer.current);
+    resumeTimer.current = window.setTimeout(() => {
+      if (!dragRef.current) setInteracting(false);
+    }, ROTATION_IDLE_MS);
+  }
+
+  // Sidebar selections, searches and neighborhood filters also need time to inspect.
+  const pauseForSelection = useEffectEvent(pauseForInteraction);
+  useEffect(() => {
+    pauseForSelection();
+  }, [selectedPointId, query, neighborhoodPointIds]);
+  useEffect(() => () => window.clearTimeout(resumeTimer.current), []);
+
+  const rotating =
+    is3d && autoRotate && !reducedMotion && !isWorking && !motion && !interacting && !hoveredPointId && filtered.length > 0;
+  useEffect(() => {
+    if (!rotating) return;
+    let frame = 0;
+    let last: number;
+    const advance = (now: number) => {
+      const elapsed = now - last;
+      // Limit redraws for slow movement and avoid jumping after a suspended tab.
+      if (elapsed >= 1000 / 30 - 1) {
+        last = now;
+        const delta = (Math.min(elapsed, 100) * 2 * Math.PI) / ROTATION_PERIOD_MS;
+        setCamera((current) => ({ ...current, yaw: current.yaw + delta }));
+      }
+      frame = requestAnimationFrame(advance);
+    };
+    const updateVisibility = () => {
+      cancelAnimationFrame(frame);
+      if (document.hidden) return;
+      last = performance.now();
+      frame = requestAnimationFrame(advance);
+    };
+    updateVisibility();
+    document.addEventListener("visibilitychange", updateVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", updateVisibility);
+      cancelAnimationFrame(frame);
+    };
+  }, [rotating]);
+
   const projected = useMemo(
     () =>
-      filtered.map(({ point, color }) => {
-        const rotated = is3d ? rotatePoint(point.x, point.y, point.z, camera) : { x: point.x, y: point.y, depth: 0 };
-        const baseX = mapX(rotated.x);
-        const baseY = mapY(rotated.y);
-        const transformed = applyView(baseX, baseY, view);
-        return {
-          point,
-          color,
-          cx: transformed.x,
-          cy: transformed.y,
-          depth: rotated.depth,
-        };
-      }).sort((a, b) => a.depth - b.depth),
-    [camera, filtered, is3d, view],
+      filtered
+        .map(({ point, color }) => {
+          const rotated = is3d ? rotatePoint(point.x, point.y, point.z, camera) : { x: point.x, y: point.y, depth: 0 };
+          const from = motion?.origins.get(point.id);
+          const x = mapX(rotated.x);
+          const y = mapY(rotated.y);
+          const transformed = applyView(
+            from && motion ? from.x + (x - from.x) * motion.progress : x,
+            from && motion ? from.y + (y - from.y) * motion.progress : y,
+            view,
+          );
+          return {
+            point,
+            color,
+            cx: transformed.x,
+            cy: transformed.y,
+            depth: from && motion ? from.depth + (rotated.depth - from.depth) * motion.progress : rotated.depth,
+          };
+        })
+        .sort((a, b) => a.depth - b.depth),
+    [camera, filtered, is3d, motion, view],
   );
 
   const selectedProjected = useMemo(() => {
@@ -118,27 +228,60 @@ export function ScatterPlot({
 
   const searchLabels = useMemo(() => {
     if (!query) return [];
-    return projected.filter(({ point }) => point.id !== selectedProjected?.point.id && point.id !== hoveredProjected?.point.id).slice(0, SEARCH_LABEL_LIMIT);
+    return projected
+      .filter(({ point }) => point.id !== selectedProjected?.point.id && point.id !== hoveredProjected?.point.id)
+      .slice(0, SEARCH_LABEL_LIMIT);
   }, [hoveredProjected?.point.id, projected, query, selectedProjected?.point.id]);
   const axisTicks = useMemo(() => buildAxisTicks(view), [view]);
   const emptyMessage =
     points.length === 0
       ? runs.length > 0
         ? "No visible points. Turn a run back on to show embeddings."
-        : "Run a projection to render embeddings."
+        : isWorking
+          ? "Preparing projection…"
+          : tokenMode
+            ? "Run to explore the tokenizer vocabulary."
+            : inputCount < 2
+              ? "Add at least two inputs to get started."
+              : "Choose Run to plot your inputs."
       : projected.length === 0
         ? query
           ? "No points match the current search."
           : "No points in the selected neighborhood."
         : "";
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     // An unused canvas is already clear. An existing plot still needs an empty redraw.
     if (!canvas || (projected.length === 0 && !hasDrawnPoints.current)) return;
     renderWebGlPoints(canvas, projected, selected?.point.id ?? null, neighborhoodPointIds);
     hasDrawnPoints.current = projected.length > 0;
   }, [neighborhoodPointIds, projected, selected?.point.id]);
+
+  function startPointMotion() {
+    if (!projected.length || reducedMotion) {
+      setMotion(null);
+      return;
+    }
+
+    // Snapshot the visible frame so a second switch can redirect moving points.
+    // Store positions before pan/zoom, keyed by ID since 3D changes draw order.
+    const origins: ProjectionOrigins = new Map();
+    for (const { point, cx, cy, depth } of projected) {
+      origins.set(point.id, { ...invertView(cx, cy, view), depth });
+    }
+    setMotion({ origins, progress: 0 });
+  }
+
+  function changeProjection(method: ReductionMethod) {
+    if (instantProjection && method !== displayedRun?.reduction) startPointMotion();
+    onReductionChange(method);
+  }
+
+  function changeDimension(next3d: boolean) {
+    if (next3d !== is3d) startPointMotion();
+    onToggle3d(next3d);
+  }
 
   function handleZoomIn() {
     setView((current) => zoomAt(current, ZOOM_STEP, CENTER_X, CENTER_Y));
@@ -154,7 +297,7 @@ export function ScatterPlot({
   }
 
   function handleCanvasWheel(event: React.WheelEvent<HTMLCanvasElement>) {
-    if (!primaryButtonDownRef.current) return;
+    if (!dragRef.current) return;
 
     event.preventDefault();
     const { x, y } = canvasPoint(event);
@@ -162,15 +305,17 @@ export function ScatterPlot({
     setView((current) => zoomAt(current, factor, x, y));
   }
 
-  function handleCanvasMouseDown(event: React.MouseEvent<HTMLCanvasElement>) {
-    if (event.button !== 0) return;
+  function handleCanvasPointerDown(event: React.PointerEvent<HTMLCanvasElement>) {
+    if (!event.isPrimary || event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
 
-    primaryButtonDownRef.current = true;
+    suppressClick.current = false;
     const { x, y } = canvasPoint(event);
     dragRef.current = { startX: x, startY: y, startView: view, startCamera: camera, moved: false };
   }
 
-  function handleCanvasMouseMove(event: React.MouseEvent<HTMLCanvasElement>) {
+  function handleCanvasPointerMove(event: React.PointerEvent<HTMLCanvasElement>) {
+    if (!event.isPrimary) return;
     const { x, y } = canvasPoint(event);
     const drag = dragRef.current;
     if (drag) {
@@ -180,8 +325,12 @@ export function ScatterPlot({
         drag.moved = true;
         setHoveredPointId(null);
       }
+      if (!drag.moved) return;
       if (is3d) {
-        setCamera({ yaw: drag.startCamera.yaw + dx * 0.01, pitch: clamp(drag.startCamera.pitch + dy * 0.01, -Math.PI / 2, Math.PI / 2) });
+        setCamera({
+          yaw: drag.startCamera.yaw + dx * 0.01,
+          pitch: clamp(drag.startCamera.pitch + dy * 0.01, -Math.PI / 2, Math.PI / 2),
+        });
       } else {
         setView({ ...drag.startView, offsetX: drag.startView.offsetX + dx, offsetY: drag.startView.offsetY + dy });
       }
@@ -191,20 +340,18 @@ export function ScatterPlot({
     setHoveredPointId(nearestPoint(projected, x, y)?.point.id ?? null);
   }
 
-  function handleCanvasMouseUp() {
-    primaryButtonDownRef.current = false;
-    window.setTimeout(() => {
-      dragRef.current = null;
-    }, 0);
+  function handleCanvasPointerUp() {
+    if (dragRef.current?.moved) suppressClick.current = true;
+    dragRef.current = null;
   }
 
-  function handleCanvasMouseLeave() {
+  function handleCanvasPointerLeave() {
     setHoveredPointId(null);
-    handleCanvasMouseUp();
+    handleCanvasPointerUp();
   }
 
   function handleCanvasClick(event: React.MouseEvent<HTMLCanvasElement>) {
-    if (dragRef.current?.moved) return;
+    if (suppressClick.current) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -218,77 +365,95 @@ export function ScatterPlot({
   return (
     <main className="plotRegion" aria-label="Embedding projection">
       <div className="plotToolbar">
-        <label className="searchBox">
-          <Search size={18} />
-          <input
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-            placeholder="Search points..."
-            aria-label="Search points"
-            disabled={!hasPoints}
-          />
-        </label>
-
-        <div className="reductionSelector">
-        <span className="toolbarLabel">Next run reduction</span>
-        <div className="segmented projectionMethods" aria-label="Next run reduction">
-          {REDUCTION_METHODS.map((method) => (
+        <div className="plotTitle">
+          <h1>Projection</h1>
+          <p className="plotCaption" role="status">
+            {displayedRun ? (
+              <>
+                {displayedRun.reduction !== reduction && displayedRun.reduction + " · "}
+                {displayedRun.count.toLocaleString()} points ·{" "}
+                {(selected?.point.vector?.length ?? selected?.point.preview?.dimensions)?.toLocaleString()} dimensions
+                <span className="srOnly">
+                  {" "}
+                  · {displayedRun.reduction} · {displayedRun.model} · {displayedRun.output} ·{" "}
+                  {is3d ? "3D, drag to rotate" : "2D, drag to pan"}
+                </span>
+              </>
+            ) : tokenMode ? (
+              "Token table"
+            ) : (
+              `${inputCount.toLocaleString()} ${inputCount === 1 ? "input" : "inputs"}`
+            )}
+          </p>
+        </div>
+        <div className="plotSwitches">
+          <div
+            className="segmented projectionMethods"
+            role="group"
+            aria-label={instantProjection ? "Sample projection" : "Next run reduction"}
+          >
+            {REDUCTION_METHODS.map((method) => (
+              <button
+                key={method}
+                className={reduction === method ? "active" : ""}
+                aria-pressed={reduction === method}
+                disabled={isWorking}
+                type="button"
+                onClick={() => changeProjection(method)}
+                title={instantProjection ? `Show ${method}` : `Use ${method} for the next run`}
+                data-testid={`reduction-${method}`}
+              >
+                {method}
+              </button>
+            ))}
+          </div>
+          <div className="segmented small" aria-label="Projection dimension">
             <button
-              key={method}
-              className={reduction === method ? "active" : ""}
-              aria-pressed={reduction === method}
-              disabled={isWorking}
+              className={!is3d ? "active" : ""}
+              aria-pressed={!is3d}
               type="button"
-              onClick={() => onReductionChange(method)}
-              title={`Project with ${method}`}
-              data-testid={`reduction-${method}`}
+              onClick={() => changeDimension(false)}
+              disabled={!hasPoints}
             >
-              {method}
+              2D
             </button>
-          ))}
+            <button
+              className={is3d ? "active" : ""}
+              aria-pressed={is3d}
+              title={displayedRun?.reduction === "t-SNE" ? "t-SNE produces a 2D projection" : "Rotate a 3D projection"}
+              type="button"
+              onClick={() => changeDimension(true)}
+              disabled={!hasPoints || displayedRun?.reduction === "t-SNE"}
+            >
+              3D
+            </button>
+          </div>
         </div>
-        </div>
-
-        <div className="iconGroup" aria-label="Plot controls">
-          <button type="button" title="Zoom in" onClick={handleZoomIn} disabled={!hasPoints}>
-            <ZoomIn size={18} />
-          </button>
-          <button type="button" title="Zoom out" onClick={handleZoomOut} disabled={!hasPoints}>
-            <ZoomOut size={18} />
-          </button>
-          <button type="button" title="Reset view" onClick={handleResetView} disabled={!hasPoints}>
-            <RotateCcw size={18} />
-          </button>
-        </div>
-
-        <div className="segmented small" aria-label="Projection dimension">
-          <button className={!is3d ? "active" : ""} aria-pressed={!is3d} type="button" onClick={() => onToggle3d(false)} disabled={!hasPoints}>
-            2D
-          </button>
-          <button className={is3d ? "active" : ""} aria-pressed={is3d} title={displayedRun?.reduction === "t-SNE" ? "t-SNE produces a 2D projection" : "Rotate a 3D projection"} type="button" onClick={() => onToggle3d(true)} disabled={!hasPoints || displayedRun?.reduction === "t-SNE"}>
-            3D
-          </button>
-        </div>
-
       </div>
-
-      <p className="plotCaption" role="status">
-        {displayedRun ? `${displayedRun.model} · ${displayedRun.output} · ${displayedRun.reduction} · ${is3d ? "3D — drag to rotate" : "2D — drag to pan"}` : "Choose a reduction for the next run."}
-      </p>
-
-      <div className="plotCanvas">
+      <div
+        className="plotCanvas"
+        onPointerDown={pauseForInteraction}
+        onPointerMove={pauseForInteraction}
+        onPointerUp={pauseForInteraction}
+        onPointerCancel={pauseForInteraction}
+        onPointerLeave={pauseForInteraction}
+        onWheel={pauseForInteraction}
+        onClick={pauseForInteraction}
+      >
         <canvas
+          title={is3d ? "Drag to rotate" : "Drag to pan"}
           ref={canvasRef}
-          className="pointCloudCanvas"
+          className={is3d ? "pointCloudCanvas rotate" : "pointCloudCanvas"}
           width={WIDTH}
           height={HEIGHT}
           aria-label={`${is3d ? "3D" : "2D"} embedding point cloud`}
           data-testid="point-cloud-canvas"
           onWheel={handleCanvasWheel}
-          onMouseDown={handleCanvasMouseDown}
-          onMouseMove={handleCanvasMouseMove}
-          onMouseUp={handleCanvasMouseUp}
-          onMouseLeave={handleCanvasMouseLeave}
+          onPointerDown={handleCanvasPointerDown}
+          onPointerMove={handleCanvasPointerMove}
+          onPointerUp={handleCanvasPointerUp}
+          onPointerLeave={handleCanvasPointerLeave}
+          onPointerCancel={handleCanvasPointerLeave}
           onClick={handleCanvasClick}
         />
         <svg
@@ -298,41 +463,62 @@ export function ScatterPlot({
           role="img"
           aria-label={`${is3d ? "3D" : "2D"} embedding scatter plot`}
         >
-          {!is3d ? <>
-          {axisTicks.x.map(({ value, position }) => (
-            <g key={`x-${value}`}>
-              <line className="gridLine" x1={position} x2={position} y1={PADDING} y2={HEIGHT - PADDING} />
-              <text className="axisTick" x={position} y={HEIGHT - 24} textAnchor="middle" data-testid="x-axis-tick">
-                {formatTick(value)}
-              </text>
-            </g>
-          ))}
+          {!is3d ? (
+            <>
+              <defs>
+                <pattern id="plot-grid" width="64" height="64" patternUnits="userSpaceOnUse" x={view.offsetX} y={view.offsetY}>
+                  <Plus x={28} y={28} size={8} strokeWidth={2} />
+                </pattern>
+              </defs>
+              <rect width={WIDTH} height={HEIGHT} fill="url(#plot-grid)" className="plotGrid" />
+              {hasPoints && (
+                <g className="plotAxes">
+                  {axisTicks.x.map(({ value, position }) => (
+                    <g key={`x-${value}`}>
+                      <line className="gridLine" x1={position} x2={position} y1={PADDING} y2={HEIGHT - PADDING} />
+                      <text className="axisTick" x={position} y={HEIGHT - 24} textAnchor="middle" data-testid="x-axis-tick">
+                        {formatTick(value)}
+                      </text>
+                    </g>
+                  ))}
 
-          {axisTicks.y.map(({ value, position }) => (
-            <g key={`y-${value}`}>
-              <line className="gridLine" x1={PADDING} x2={WIDTH - PADDING} y1={position} y2={position} />
-              <text className="axisTick" x={28} y={position + 4} textAnchor="middle" data-testid="y-axis-tick">
-                {formatTick(value)}
-              </text>
-            </g>
-          ))}
+                  {axisTicks.y.map(({ value, position }) => (
+                    <g key={`y-${value}`}>
+                      <line className="gridLine" x1={PADDING} x2={WIDTH - PADDING} y1={position} y2={position} />
+                      <text className="axisTick" x={28} y={position + 4} textAnchor="middle" data-testid="y-axis-tick">
+                        {formatTick(value)}
+                      </text>
+                    </g>
+                  ))}
 
-          <line className="axisLine" x1={PADDING} x2={WIDTH - PADDING} y1={HEIGHT - PADDING} y2={HEIGHT - PADDING} />
-          <line className="axisLine" x1={PADDING} x2={PADDING} y1={PADDING} y2={HEIGHT - PADDING} />
-          <text className="axisLabel" x={WIDTH / 2} y={HEIGHT - 6} textAnchor="middle">
-            Axis 1
-          </text>
-          <text className="axisLabel" transform={`translate(14 ${HEIGHT / 2}) rotate(-90)`} textAnchor="middle">
-            Axis 2
-          </text>
-          </> : ["Axis 1", "Axis 2", "Axis 3"].map((label, index) => {
-            const axis = [0, 0, 0];
-            axis[index] = 5;
-            const rotated = rotatePoint(axis[0], axis[1], axis[2], camera);
-            const end = applyView(mapX(rotated.x), mapY(rotated.y), view);
-            const center = applyView(mapX(0), mapY(0), view);
-            return <g key={label}><line className="axisLine" x1={center.x} y1={center.y} x2={end.x} y2={end.y} /><text className="axisLabel" x={end.x} y={end.y - 10} textAnchor="middle">{label}</text></g>;
-          })}
+                  <line className="axisLine" x1={PADDING} x2={WIDTH - PADDING} y1={HEIGHT - PADDING} y2={HEIGHT - PADDING} />
+                  <line className="axisLine" x1={PADDING} x2={PADDING} y1={PADDING} y2={HEIGHT - PADDING} />
+                  <text className="axisLabel" x={WIDTH / 2} y={HEIGHT - 6} textAnchor="middle">
+                    Axis 1
+                  </text>
+                  <text className="axisLabel" transform={`translate(14 ${HEIGHT / 2}) rotate(-90)`} textAnchor="middle">
+                    Axis 2
+                  </text>
+                </g>
+              )}
+            </>
+          ) : (
+            ["Axis 1", "Axis 2", "Axis 3"].map((label, index) => {
+              const axis = [0, 0, 0];
+              axis[index] = 5;
+              const rotated = rotatePoint(axis[0], axis[1], axis[2], camera);
+              const end = applyView(mapX(rotated.x), mapY(rotated.y), view);
+              const center = applyView(mapX(0), mapY(0), view);
+              return (
+                <g key={label}>
+                  <line className="axisLine" x1={center.x} y1={center.y} x2={end.x} y2={end.y} />
+                  <text className="axisLabel" x={end.x} y={end.y - 10} textAnchor="middle">
+                    {label}
+                  </text>
+                </g>
+              );
+            })
+          )}
 
           {searchLabels.map((item) => (
             <PlotPointLabel key={item.point.id} projected={item} />
@@ -345,9 +531,35 @@ export function ScatterPlot({
         {selectedProjected ? <PointTooltip projected={selectedProjected} tone="selected" /> : null}
         {hoveredProjected ? <PointTooltip projected={hoveredProjected} tone="hovered" /> : null}
 
+        {hasPoints && (
+          <div className="iconGroup" aria-label="Plot controls">
+            {is3d && !reducedMotion && (
+              <button
+                type="button"
+                title={autoRotate ? "Pause rotation" : "Resume rotation"}
+                onClick={() => {
+                  window.clearTimeout(resumeTimer.current);
+                  setInteracting(false);
+                  onAutoRotateChange(!autoRotate);
+                }}
+              >
+                {autoRotate ? <Pause size={17} /> : <Play size={17} />}
+              </button>
+            )}
+            <button type="button" title="Zoom in" onClick={handleZoomIn} disabled={!hasPoints}>
+              <Plus size={18} />
+            </button>
+            <button type="button" title="Zoom out" onClick={handleZoomOut} disabled={!hasPoints}>
+              <Minus size={18} />
+            </button>
+            <button type="button" title="Reset view" onClick={handleResetView} disabled={!hasPoints}>
+              <RotateCcw size={18} />
+            </button>
+          </div>
+        )}
         {emptyMessage ? (
           <div className="emptyPlot">
-            <Box size={28} />
+            <ChartScatter size={44} strokeWidth={1.4} />
             <span>{emptyMessage}</span>
           </div>
         ) : null}
@@ -360,7 +572,7 @@ function PlotPointLabel({ projected }: { projected: ProjectedPoint }) {
   const labelX = clamp(projected.cx + (projected.cx > WIDTH - 170 ? -12 : 12), PLOT_LABEL_EDGE_GUTTER, WIDTH - PLOT_LABEL_EDGE_GUTTER);
   const labelY = clamp(projected.cy - 8, PADDING - 16, HEIGHT - PADDING + 16);
   const labelAnchor = projected.cx > WIDTH - 170 ? "end" : "start";
-  const label = truncatePlotLabel(projected.point.label);
+  const label = truncatePlotLabel(sampleLabel(projected.point.inputId)?.name ?? projected.point.label);
   return (
     <text className="pointLabel searchPointLabel" x={labelX} y={labelY} textAnchor={labelAnchor} data-testid="point-label">
       <title>{projected.point.label}</title>
@@ -370,7 +582,19 @@ function PlotPointLabel({ projected }: { projected: ProjectedPoint }) {
 }
 
 function SelectedPointMarker({ selected }: { selected: ProjectedPoint }) {
-  return <circle className="selectedPointRing" cx={selected.cx} cy={selected.cy} r="8" fill={selected.color} data-testid="selected-point-marker" />;
+  return (
+    <g>
+      <circle cx={selected.cx} cy={selected.cy} r="21" fill={selected.color} opacity="0.14" />
+      <circle
+        className="selectedPointRing"
+        cx={selected.cx}
+        cy={selected.cy}
+        r="8"
+        fill={selected.color}
+        data-testid="selected-point-marker"
+      />
+    </g>
+  );
 }
 
 function HoverPointMarker({ hovered }: { hovered: ProjectedPoint }) {
@@ -378,28 +602,27 @@ function HoverPointMarker({ hovered }: { hovered: ProjectedPoint }) {
 }
 
 function PointTooltip({ projected, tone }: { projected: ProjectedPoint; tone: "selected" | "hovered" }) {
-  const tooltipWidth = 220;
-  const tooltipHeight = 34;
-  const left = clamp(projected.cx + (projected.cx > WIDTH - 260 ? -tooltipWidth - 14 : 14), 8, WIDTH - tooltipWidth - 8);
-  const top = clamp(projected.cy - tooltipHeight - 12, 8, HEIGHT - tooltipHeight - 8);
+  // Slide the tooltip across its anchor instead of flipping at the center line.
+  const anchor = clamp((projected.cx / WIDTH - 0.38) / 0.24, 0, 1);
+  const lift = 4 * anchor * (1 - anchor) * (tone === "selected" ? -12 : 12);
   const style = {
-    left: `${(left / WIDTH) * 100}%`,
-    top: `${(top / HEIGHT) * 100}%`,
-    width: `${(tooltipWidth / WIDTH) * 100}%`,
+    left: `${(projected.cx / WIDTH) * 100}%`,
+    translate: `calc(${-100 * anchor}% + ${14 - 28 * anchor}px) ${lift}px`,
+    top: `${(projected.cy / HEIGHT) * 100}%`,
   };
 
   return (
     <div className={`pointTooltip ${tone}`} style={style}>
-      <span className="pointTooltipSwatch" style={{ backgroundColor: projected.color }} />
-      <span
-        className="pointTooltipLabel"
-        title={projected.point.label}
-        data-testid={tone === "selected" ? "selected-point-tooltip-label" : "hovered-point-tooltip-label"}
-      >
-        {projected.point.label}
+      <span className="pointTooltipLabel" title={projected.point.label} data-testid={`${tone}-point-tooltip-label`}>
+        {sampleLabel(projected.point.inputId)?.name ?? projected.point.label}
       </span>
     </div>
   );
+}
+
+// Keep dense projections legible without shrinking the point picking target.
+function pointDiameter(count: number) {
+  return clamp(120 / Math.sqrt(Math.max(1, count)), 3, 9);
 }
 
 function renderWebGlPoints(
@@ -425,8 +648,10 @@ function renderWebGlPoints(
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT);
   gl.useProgram(program.program);
+  gl.uniform1f(program.diameter, pointDiameter(points.length));
 
-  const vertices = new Float32Array(points.length * 6);
+  if (program.vertices.length !== points.length * 6) program.vertices = new Float32Array(points.length * 6);
+  const vertices = program.vertices;
   points.forEach(({ point, color, cx, cy }, index) => {
     const rgb = hexToRgb(color);
     const offset = index * 6;
@@ -438,8 +663,7 @@ function renderWebGlPoints(
     vertices[offset + 5] = point.id === selectedPointId ? 1 : neighborhoodPointIds?.has(point.id) ? 0.55 : 0;
   });
 
-  const buffer = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bindBuffer(gl.ARRAY_BUFFER, program.buffer);
   gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STREAM_DRAW);
 
   const stride = 6 * Float32Array.BYTES_PER_ELEMENT;
@@ -453,7 +677,6 @@ function renderWebGlPoints(
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.drawArrays(gl.POINTS, 0, points.length);
-  gl.deleteBuffer(buffer);
 }
 
 function createProgram(gl: WebGLRenderingContext) {
@@ -464,6 +687,7 @@ function createProgram(gl: WebGLRenderingContext) {
       attribute vec2 a_position;
       attribute vec3 a_color;
       attribute float a_focus;
+      uniform float u_diameter;
       varying vec3 v_color;
       varying float v_focus;
 
@@ -471,7 +695,7 @@ function createProgram(gl: WebGLRenderingContext) {
         v_color = a_color;
         v_focus = a_focus;
         gl_Position = vec4(a_position, 0.0, 1.0);
-        gl_PointSize = mix(9.0, 18.0, v_focus);
+        gl_PointSize = mix(u_diameter, 18.0, v_focus);
       }
     `,
   );
@@ -520,10 +744,19 @@ function createProgram(gl: WebGLRenderingContext) {
     return null;
   }
 
+  const buffer = gl.createBuffer();
+  if (!buffer) {
+    gl.deleteProgram(program);
+    return null;
+  }
+
   return {
     program,
+    buffer,
+    vertices: new Float32Array(0),
     position: gl.getAttribLocation(program, "a_position"),
     color: gl.getAttribLocation(program, "a_color"),
+    diameter: gl.getUniformLocation(program, "u_diameter"),
     selected: gl.getAttribLocation(program, "a_focus"),
   };
 }
@@ -548,15 +781,16 @@ function renderCanvasPoints(
   if (!context) return;
 
   context.clearRect(0, 0, canvas.width, canvas.height);
+  const radius = pointDiameter(points.length) / 2;
   for (const { point, color, cx, cy } of points) {
     const selected = point.id === selectedPointId;
     const neighbor = !selected && neighborhoodPointIds?.has(point.id);
     context.beginPath();
-    context.arc(cx, cy, selected ? 9 : neighbor ? 6.5 : 5.2, 0, Math.PI * 2);
+    context.arc(cx, cy, selected ? 9 : neighbor ? 6.5 : radius, 0, Math.PI * 2);
     context.fillStyle = selected ? "#0f172a" : color;
     context.globalAlpha = selected || neighbor ? 1 : 0.94;
     context.fill();
-    context.lineWidth = 1.2;
+    context.lineWidth = Math.min(1.2, radius / 4);
     context.strokeStyle = "#ffffff";
     context.stroke();
   }

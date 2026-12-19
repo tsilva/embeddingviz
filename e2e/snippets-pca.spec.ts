@@ -1,13 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 
 async function replaceInputs(page: Page, inputs: string[]) {
-  const removeButtons = page.getByTestId("remove-input");
-  await expect(page.getByTestId("input-row")).toHaveCount(12);
-
-  for (let count = await removeButtons.count(); count > 0; count -= 1) {
-    await removeButtons.first().click();
-    await expect(removeButtons).toHaveCount(count - 1);
-  }
+  await page.getByRole("button", { name: "Input details" }).click();
+  await page.getByRole("button", { name: "Remove samples" }).click();
+  await expect(page.getByTestId("input-row")).toHaveCount(0);
 
   const composer = page.getByTestId("input-composer");
   for (const input of inputs) {
@@ -15,6 +11,33 @@ async function replaceInputs(page: Page, inputs: string[]) {
     await composer.press("Enter");
   }
 }
+
+test("opens with interactive samples without downloading vectors or a model", async ({ page }) => {
+  const downloads: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.hostname.endsWith("huggingface.co") || (url.pathname.endsWith(".f32") && !url.searchParams.has("url"))) {
+      downloads.push(request.url());
+    }
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("selected-point-label")).toHaveText("Alpine meadows");
+  const marker = page.getByTestId("selected-point-marker");
+  await expect(marker).toBeVisible();
+  const pcaX = await marker.getAttribute("cx");
+  await page.getByTestId("reduction-UMAP").click();
+  await expect(marker).not.toHaveAttribute("cx", pcaX!);
+  const umapX = await marker.getAttribute("cx");
+  await page.getByTestId("reduction-t-SNE").click();
+  await expect(marker).not.toHaveAttribute("cx", umapX!);
+  await expect(page.getByRole("button", { name: "3D" })).toBeDisabled();
+  await page.getByTestId("reduction-PCA").click();
+  await expect(marker).toHaveAttribute("cx", pcaX!);
+  await expect(page.getByTestId("selected-point-label")).toHaveText("Alpine meadows");
+  await page.getByTestId("nearest-row").first().click();
+  await expect(page.getByTestId("selected-point-label")).not.toHaveText("Alpine meadows");
+  expect(downloads).toEqual([]);
+});
 
 test("enter snippets, run PCA, select a point", async ({ page }) => {
   await page.goto("/?mockEmbeddings=1");
@@ -46,7 +69,7 @@ test("selecting CLIP keeps text inputs runnable", async ({ page }) => {
   await page.getByLabel("Model").selectOption("Xenova/clip-vit-base-patch32");
 
   await expect(page.getByText("CLIP text/image encoders · ONNX ready")).toBeVisible();
-  await expect(page.getByText("12 items")).toBeVisible();
+  await expect(page.getByText("912 items")).toBeVisible();
   await expect(page.getByTestId("token-plan-overview")).toContainText("Images route direct");
   await expect(page.getByTestId("input-composer")).toBeEditable();
   await expect(page.getByTestId("run-projection")).toBeEnabled();
@@ -57,7 +80,7 @@ test("dropped image inputs reveal a hover preview", async ({ page }) => {
   await page.goto("/?mockEmbeddings=1");
 
   await page.getByLabel("Model").selectOption("Xenova/clip-vit-base-patch32");
-  await page.getByTestId("input-composer").dispatchEvent("drop", {
+  await page.getByTestId("app-shell").dispatchEvent("drop", {
     dataTransfer: await page.evaluateHandle(() => {
       const transfer = new DataTransfer();
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"><rect width="16" height="12" fill="#2563eb"/></svg>`;
@@ -82,7 +105,7 @@ test("image inputs stay listed but disabled after switching to a text-only model
   await page.goto("/?mockEmbeddings=1");
 
   await page.getByLabel("Model").selectOption("Xenova/clip-vit-base-patch32");
-  await page.getByTestId("input-composer").dispatchEvent("drop", {
+  await page.getByTestId("app-shell").dispatchEvent("drop", {
     dataTransfer: await page.evaluateHandle(() => {
       const transfer = new DataTransfer();
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"><rect width="16" height="12" fill="#2563eb"/></svg>`;
@@ -93,7 +116,7 @@ test("image inputs stay listed but disabled after switching to a text-only model
 
   const imageRow = page.getByTestId("input-row").filter({ hasText: "kept-image.svg" });
   await expect(imageRow).toBeVisible();
-  await expect(page.getByText("13 items")).toBeVisible();
+  await expect(page.getByText("913 items")).toBeVisible();
 
   await page.getByLabel("Model").selectOption("Xenova/paraphrase-MiniLM-L3-v2");
 
@@ -101,18 +124,18 @@ test("image inputs stay listed but disabled after switching to a text-only model
   await expect(imageRow).toHaveAttribute("aria-disabled", "true");
   await expect(imageRow.getByTestId("input-item-meta")).toContainText("Unsupported");
   await expect(imageRow.getByTestId("input-item-meta")).toContainText("Not embedded by paraphrase-MiniLM-L3-v2");
-  await expect(page.getByText("12 items")).toBeVisible();
+  await expect(page.getByText("912 items")).toBeVisible();
 
   await page.getByTestId("run-projection").click();
 
-  await expect(page.getByText("paraphrase-MiniLM-L3-v2 · 12 points")).toBeVisible();
+  await expect(page.getByText("paraphrase-MiniLM-L3-v2 · 912 points")).toBeVisible();
   await expect(page.getByTestId("selected-point-label")).not.toHaveText("kept-image.svg");
 });
 
 test("dropped PDFs are accepted as chunked text inputs", async ({ page }) => {
   await page.goto("/?mockEmbeddings=1");
 
-  await page.getByTestId("input-composer").dispatchEvent("drop", {
+  await page.getByTestId("app-shell").dispatchEvent("drop", {
     dataTransfer: await page.evaluateHandle(() => {
       const transfer = new DataTransfer();
       transfer.items.add(new File(["%PDF-1.4 searchable text"], "research-notes.pdf", { type: "application/pdf" }));
@@ -121,7 +144,7 @@ test("dropped PDFs are accepted as chunked text inputs", async ({ page }) => {
   });
 
   const pdfRow = page.getByTestId("input-row").filter({ hasText: "research-notes.pdf" });
-  await expect(page.getByText("13 items")).toBeVisible();
+  await expect(page.getByText("913 items")).toBeVisible();
   await expect(pdfRow).toContainText("PDF · application/pdf");
 
   await page.getByTestId("run-projection").click();
@@ -145,7 +168,7 @@ test("files can be dropped anywhere in the app", async ({ page }) => {
 
   await expect(page.getByTestId("global-drop-overlay")).toHaveCount(0);
   await expect(page.getByTestId("input-row").filter({ hasText: "global-notes.md" })).toBeVisible();
-  await expect(page.getByText("13 items")).toBeVisible();
+  await expect(page.getByText("913 items")).toBeVisible();
 });
 
 test("unsupported file drags show the unsupported overlay", async ({ page }) => {
@@ -220,13 +243,16 @@ test("selected marker is only shown when the selected point is rendered", async 
 test("run includes text still sitting in the composer", async ({ page }) => {
   await page.goto("/?mockEmbeddings=1");
 
+  await page.getByRole("button", { name: "Add input" }).click();
   await page.getByTestId("input-composer").fill("delta draft input");
 
-  await expect(page.getByText("13 items")).toBeVisible();
+  await expect(page.getByText("913 items")).toBeVisible();
   await page.getByTestId("run-projection").click();
 
-  await expect(page.getByText("paraphrase-MiniLM-L3-v2 · 13 points")).toBeVisible();
-  await expect(page.getByTestId("selected-point-label")).toHaveText("Thunderstorms rolled across the harbor before sunrise.");
+  await expect(page.getByText("paraphrase-MiniLM-L3-v2 · 913 points")).toBeVisible();
+  await expect(page.getByTestId("selected-point-label")).toHaveText("Harbor storms");
+  await page.getByTitle("Show details").click();
+  await expect(page.locator(".selectedSummary")).toHaveText("Thunderstorms rolled across the harbor before sunrise.");
   await expect(page.getByTestId("input-composer")).toHaveValue("");
   await expect(page.getByTestId("input-row").filter({ hasText: "delta draft input" }).locator("strong")).toHaveText("delta draft input");
 });

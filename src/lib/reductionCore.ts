@@ -49,9 +49,28 @@ async function projectUmap(vectors: number[][], onStatus: StatusReporter, signal
   });
 
   return {
-    coordinates: normalizeCoordinates(embedding.map(toCoordinate)),
+    coordinates: fitUmap(embedding),
     explained: [0, 0, 0],
   };
+}
+
+// UMAP's origin is arbitrary. Center the bounds before applying a single scale
+// so a large translation cannot shrink the point cloud into a corner.
+export function fitUmap(embedding: number[][]) {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  const coordinates = embedding.map(toCoordinate);
+  for (const point of coordinates) {
+    for (let axis = 0; axis < 3; axis++) {
+      min[axis] = Math.min(min[axis], point[axis]);
+      max[axis] = Math.max(max[axis], point[axis]);
+    }
+  }
+  const center = min.map((low, axis) => (low + max[axis]) / 2);
+  for (const point of coordinates) {
+    for (let axis = 0; axis < 3; axis++) point[axis] -= center[axis];
+  }
+  return normalizeCoordinates(coordinates);
 }
 
 async function projectTsne(vectors: number[][], onStatus: StatusReporter, signal?: AbortSignal): Promise<ProjectionResult> {
