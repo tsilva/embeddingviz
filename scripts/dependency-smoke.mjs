@@ -29,7 +29,9 @@ const floors = new Map([
   ["protobufjs", "7.6.5"],
   ["sharp", "0.35.5"],
   ["undici", "7.30.1"],
-  ["vite", "8.3.3"],
+  ["vite", "8.3.7"],
+  ["cross-spawn", "7.1.2"],
+  ["parse5", "8.1.1"],
   ["vitest", "4.1.12"],
   ["@vitest/mocker", "4.1.12"],
 ]);
@@ -45,11 +47,15 @@ for (const [path, dependency] of Object.entries(packageLock.packages)) {
     assert.ok(versionAtLeast(dependency.version, floor), `${name}@${dependency.version} is below ${floor}`);
   }
   const major = numericVersion(dependency.version)[0];
+  if (name === "semver") {
+    const floor = major === 6 ? "6.3.2" : "7.8.6";
+    assert.ok(versionAtLeast(dependency.version, floor), `${name}@${dependency.version} is below ${floor}`);
+  }
   if (name === "glob" && major >= 9) {
-    assert.ok(versionAtLeast(dependency.version, "14.0.2"), `${name}@${dependency.version} is vulnerable`);
+    assert.ok(versionAtLeast(dependency.version, "14.0.9"), `${name}@${dependency.version} is vulnerable`);
   }
   if (name === "minimatch" && major >= 7) {
-    assert.ok(versionAtLeast(dependency.version, "11.0.1"), `${name}@${dependency.version} is vulnerable`);
+    assert.ok(versionAtLeast(dependency.version, "11.0.20"), `${name}@${dependency.version} is vulnerable`);
   }
   const floor = floors.get(name);
   if (floor) {
@@ -64,8 +70,8 @@ for (const dependencies of [packageJson.dependencies, packageJson.devDependencie
 }
 assert.deepEqual(packageJson.overrides, {
   "source-map-js": "1.2.2",
-  "minimatch@>=7 <11.0.1": "11.0.1",
-  "glob@>=9 <14.0.2": "14.0.2",
+  "minimatch@>=7 <11.0.20": "11.0.20",
+  "glob@>=9 <14.0.9": "14.0.9",
   "@huggingface/transformers": {
     "onnxruntime-node": { "adm-zip": "0.6.1" },
     "sharp": "0.35.5",
