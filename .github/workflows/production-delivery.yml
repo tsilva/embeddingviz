@@ -47,7 +47,7 @@ jobs:
     steps:
       - name: Compare with the last confirmed promotion
         id: diff
-        uses: tsilva/.github/.github/actions/r2-prebuilt/changes@e7832a2bc5ea79017e7bd51fa776a5fdfdc9ac7b
+        uses: tsilva/.github/.github/actions/r2-prebuilt/changes@1f0d2cb9dfc3910f73a2607d6ccdfaf5d2f6839a
         with:
           docs-only: 'true'
       - name: Record intentional delivery skip
