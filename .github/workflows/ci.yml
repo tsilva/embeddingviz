@@ -21,7 +21,7 @@ concurrency:
 jobs:
   validate:
     name: Type-check, build, and unit tests
-    uses: tsilva/.github/.github/workflows/node-npm-ci.yml@c73183789a39ae9cb2543ae5c3059c8cbe64121a
+    uses: tsilva/.github/.github/workflows/node-npm-ci.yml@2847031508ac85758de6089ba3f90c90989c29b7
     with:
       node-version: "24"
       timeout-minutes: 15
