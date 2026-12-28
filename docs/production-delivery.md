@@ -60,3 +60,10 @@ For an authorized rollback, restore the retained READY deployment with its
 original manifest, purge only the site hostname and verify the restored release
 and assets before declaring recovery. Keep old R2 graphs for rollback and open
 tabs. Do not purge the asset hostname or the entire zone.
+
+## Brand exports
+
+Keep original artwork and the Apple and Google store exports in
+`image-assets/`. The store manifest resolves relative to that directory.
+Only browser assets belong in `public/brand/`. Check both manifests after
+regenerating icons and confirm the Vite output excludes source and store files.
